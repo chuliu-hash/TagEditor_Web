@@ -7,6 +7,8 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://cdn.jsdelivr.net/npm/font-awesome@4.7.0/css/font-awesome.min.css" rel="stylesheet">
     <!-- 四页共享的前端工具函数（escapeHtml/通知/确认框/Esc 关弹窗）。必须先于内联脚本。 -->
+    <script src="/static/js/dataset.js"></script>
+    <script src="/static/js/image-workspace.js"></script>
     <script src="/static/js/tageditor-common.js"></script>
     <script>
         tailwind.config = {
@@ -44,7 +46,7 @@
                 <i class="fa fa-crop text-primary text-2xl"></i>
                 <h1 class="text-xl font-bold text-dark">图片编辑器</h1>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
                 <span id="img-info" class="text-sm text-gray-400 mr-3"></span>
                 <button id="btn-crop" class="flex items-center justify-center bg-primary hover:bg-primary/90 text-white font-medium py-1.5 px-3 rounded-lg cursor-pointer transition-all text-xs disabled:opacity-40 disabled:cursor-not-allowed" onclick="toggleCropMode()" disabled>
                     <i class="fa fa-crop mr-1.5"></i> 裁剪
@@ -84,6 +86,14 @@
                 </a>
             </div>
         </div>
+        <div class="container mx-auto px-4 pb-2 flex items-center gap-3 flex-wrap text-xs">
+            <button onclick="stepImage(false)">↶ 撤销</button><button onclick="stepImage(true)">↷ 重做</button>
+            <button onclick="if(!editorDirty)showHistory();else showNotification('请先保存或重置图片','warning')">操作历史</button>
+            <button onclick="compareImages()">抠图前后对比</button>
+            <label>批量范围 <select id="image-scope" class="border rounded p-1"><option value="all">全部图片</option><option value="current">当前图片</option><option value="selected">勾选图片</option><option value="filtered">筛选结果</option></select></label>
+            <button onclick="batchResize()">批量缩放</button><button onclick="showModels()">模型与显存</button>
+            <span class="text-gray-500">滚轮缩放 · 中键平移 · 双击复位</span>
+        </div>
     </header>
 
     <!-- 主内容 -->
@@ -96,6 +106,7 @@
                     <span>图片列表</span>
                     <span class="text-xs text-gray-400 font-normal" id="image-counter">{{ image_count }} 张</span>
                 </div>
+                <input id="image-filter" class="border text-sm rounded m-2 p-1" oninput="rebuildFileList()" placeholder="按文件名筛选">
                 <div id="file-list" class="flex-grow overflow-y-auto"></div>
             </div>
 
@@ -111,6 +122,7 @@
                     <button class="px-2 py-1 bg-white border border-gray-300 rounded hover:bg-gray-100 transition-colors" onclick="setCropPreset(512,512)">512²</button>
                     <button class="px-2 py-1 bg-white border border-gray-300 rounded hover:bg-gray-100 transition-colors" onclick="setCropPreset(768,768)">768²</button>
                     <button class="px-2 py-1 bg-white border border-gray-300 rounded hover:bg-gray-100 transition-colors" onclick="setCropPreset(1024,1024)">1024²</button>
+                    <select class="p-1 rounded border" onchange="if(this.value)setCropPreset(...this.value.split('x').map(Number))"><option value="">训练尺寸</option>{% for size in ['768x1024','1024x768','832x1216','1216x832','896x1152','1152x896','768x1344','1344x768'] %}<option>{{ size }}</option>{% endfor %}</select>
                     <span class="text-gray-400 hidden sm:inline">拖角缩放 · 拖体移动</span>
                     <button id="btn-crop-ok" class="ml-auto px-4 py-1.5 bg-primary text-white rounded text-sm font-medium hover:bg-primary/90 transition-colors disabled:opacity-40 disabled:cursor-not-allowed" onclick="executeCrop()" disabled>
                         <i class="fa fa-check mr-1.5"></i>确定裁剪
@@ -132,7 +144,8 @@
                     <input id="brush-size" type="range" min="4" max="80" value="24" step="2" class="w-24 cursor-pointer" oninput="document.getElementById('brush-size-val').textContent = this.value">
                     <span id="brush-size-val" class="text-gray-500 w-6 text-center">24</span>
                     <span class="text-gray-400 hidden sm:inline">涂抹擦掉误留 / 涂回原图像素</span>
-                    <button id="btn-brush-undo" class="ml-auto px-3 py-1.5 bg-white border border-gray-300 rounded text-sm font-medium hover:bg-gray-100 transition-colors disabled:opacity-40 disabled:cursor-not-allowed" onclick="brushUndo()" disabled>
+                    <label>硬度 <input id="brush-hardness" type="range" min="0" max="100" value="85" class="w-20"></label>
+                    <button id="btn-brush-undo" class="ml-auto px-3 py-1.5 bg-white border border-gray-300 rounded text-sm font-medium hover:bg-gray-100 transition-colors disabled:opacity-40 disabled:cursor-not-allowed" onclick="stepImage(false)" disabled>
                         <i class="fa fa-undo mr-1.5"></i>撤销
                     </button>
                     <button id="btn-brush-ok" class="px-4 py-1.5 bg-primary text-white rounded text-sm font-medium hover:bg-primary/90 transition-colors" onclick="toggleBrushMode()">
@@ -187,7 +200,7 @@
                     <input type="radio" name="alpha-scope" value="single" checked class="cursor-pointer"> 仅当前图片
                 </label>
                 <label class="flex items-center gap-2 text-sm text-gray-700 cursor-pointer">
-                    <input type="radio" name="alpha-scope" value="all" class="cursor-pointer"> 全部图片
+                    <input type="radio" name="alpha-scope" value="all" class="cursor-pointer"> 使用顶部批量范围
                 </label>
             </div>
             <div class="flex justify-end gap-2">
@@ -247,7 +260,7 @@
         <span id="sam2-point-count" class="text-gray-500">0 个锚点</span>
         <div class="h-4 w-px bg-gray-300 mx-1"></div>
         <span class="text-gray-500">候选</span>
-        <div id="sam2-candidates" class="flex gap-1"></div>
+        <select id="sam2-candidates" onchange="_sam2CandIdx=+this.value;runSam2Predict()"><option value="0">候选 1</option><option value="1">候选 2</option><option value="2">候选 3</option></select>
         <div class="h-4 w-px bg-gray-300 mx-1"></div>
         <button id="btn-sam2-undo" class="px-2 py-1 bg-white border border-gray-300 rounded hover:bg-gray-100 transition-colors disabled:opacity-40 disabled:cursor-not-allowed" onclick="sam2UndoPoint()" disabled>
             <i class="fa fa-undo mr-1"></i>撤销点
@@ -394,10 +407,20 @@
             list.innerHTML = allImages.map((img, i) =>
                 '<div class="file-item flex items-center px-2 py-1.5 text-sm cursor-pointer border-l-2 border-transparent hover:bg-primary/5 transition-colors group"'
                 + ' data-image="' + escapeHtml(img) + '" data-index="' + i + '">'
+                + '<input type="checkbox" aria-label="选择图片" '+(imageSelection.has(img)?'checked':'')+'>'
                 + '<button class="del-btn flex-shrink-0 w-5 h-5 flex items-center justify-center text-gray-500 hover:text-red-500 transition-colors rounded opacity-0 group-hover:opacity-100" data-name="' + escapeHtml(img) + '" data-index="' + i + '" title="删除">'
                 + '<i class="fa fa-times text-xs"></i></button>'
                 + '<span class="flex-1 min-w-0 truncate ml-1 text-gray-600 group-hover:text-gray-800" title="' + escapeHtml(img) + '">' + escapeHtml(img) + '</span></div>'
             ).join('');
+            const filter = editById('image-filter').value.toLowerCase();
+            list.querySelectorAll('.file-item').forEach(row=>{
+                row.style.display = row.dataset.image.toLowerCase().includes(filter)?'':'none';
+                row.querySelector('input').onclick = event => {
+                    event.stopPropagation(); const name=row.dataset.image;
+                    if(event.target.checked) imageSelection.add(name); else imageSelection.delete(name);
+                    editById('image-scope').value='selected';
+                };
+            });
         }
 
         document.getElementById('file-list')?.addEventListener('click', function(e) {
@@ -443,6 +466,7 @@
 
         // 统一离开当前页导航：未保存编辑时弹自定义确认窗（保存/放弃/取消）
         function navigateAway(url) {
+            url = datasetUrl(url);
             if (!editorDirty) {
                 window.location.href = url;
                 return;
@@ -478,7 +502,7 @@
                 danger: true,
                 okText: '删除',
                 onOk: function() {
-                    fetch('/delete/' + encodeURIComponent(name), {method: 'POST'})
+                    datasetFetch('/delete/' + encodeURIComponent(name), {method: 'POST'})
                         .then(r => r.json())
                         .then(data => {
                     if (!data.success) { showNotification('删除失败', 'error'); return; }
@@ -546,7 +570,7 @@
             // 预取下一张图片字节到浏览器缓存（不带 ?t= 缓存破坏，因为下一张是独立文件未编辑过），
             // 切换时 loadImageIntoEditor 命中缓存秒开。loadImageIntoEditor 用 ?t= 仅用于当前图编辑保存后强制刷新。
             if (index < allImages.length - 1) {
-                new Image().src = '/uploads/' + encodeURIComponent(allImages[index + 1]);
+                new Image().src = datasetUrl('/uploads/' + encodeURIComponent(allImages[index + 1]));
             }
         }
 
@@ -619,7 +643,14 @@
 
         // === 图片加载 ===
         // bypassCache: 文件已被编辑覆盖后需强制刷新（加 ?t=）。导航切换默认 false 以复用预加载缓存。
+        let currentImageVersion = '';
+        let loadImageSequence = 0;
         function loadImageIntoEditor(filename, bypassCache) {
+            const seq = ++loadImageSequence;
+            currentImageVersion = '';
+            originalImage = null;
+            undoImages=[]; redoImages=[]; comparisonSource=null;
+            localStorage.setItem(datasetKey('image'),filename);
             const img = document.getElementById('editor-img');
             // 换图后 alpha 检测缓存失效（上一张有透明不代表这一张有）
             delete img.dataset.hasAlpha;
@@ -644,8 +675,12 @@
                 originalImage.src = img.src;
             };
             // 仅在文件被编辑后（bypassCache）加 ?t=，否则用纯 URL 命中预加载/浏览器缓存
-            const base = '/uploads/' + encodeURIComponent(filename);
-            img.src = bypassCache ? (base + '?t=' + Date.now()) : base;
+            const base = datasetUrl('/uploads/' + encodeURIComponent(filename));
+            datasetJson('/image_version/' + encodeURIComponent(filename)).then(data=>{
+                if (seq !== loadImageSequence) return;
+                currentImageVersion=data.version;
+                img.src = base + (datasetName ? '&v=' : '?v=') + data.version;
+            }).catch(error=>{ if(seq===loadImageSequence) showNotification(error.message,'error'); });
             img.style.display = '';
         }
 
@@ -735,7 +770,7 @@
         });
 
         editorAreaEl?.addEventListener('mousedown', function(e) {
-            if (editorScale <= 1 || e.button !== 0) return;
+            if (editorScale <= 1 || (e.button !== 1 && (e.button !== 0 || cropMode || brushMode || _sam2Mode))) return;
             editorDragging = true;
             editorDragStartX = e.clientX - editorPanX;
             editorDragStartY = e.clientY - editorPanY;
@@ -764,7 +799,7 @@
         const resizeObserver = new ResizeObserver(function() {
             if (currentIndex >= 0 && originalImage) {
                 // fitImageToEditor 会 clearRect 显示层，未烘焙的笔画会丢——先烘焙再 fit
-                if (brushMode) bakeBrushToImg();
+                if (brushMode && brushMaskPending) bakeBrushToImg();
                 // fitImageToEditor 内部已按新画布尺寸重置裁剪框
                 fitImageToEditor();
                 updateButtonStates();
@@ -778,8 +813,8 @@
             const rect = editorCanvas.getBoundingClientRect();
             // clamp 到 canvas 范围内
             return {
-                x: Math.max(0, Math.min(e.clientX - rect.left, rect.width)),
-                y: Math.max(0, Math.min(e.clientY - rect.top, rect.height))
+                x: Math.max(0, Math.min(e.clientX - rect.left, rect.width)) * editorCanvas.width / rect.width,
+                y: Math.max(0, Math.min(e.clientY - rect.top, rect.height)) * editorCanvas.height / rect.height
             };
         }
 
@@ -789,8 +824,8 @@
             const img = document.getElementById('editor-img');
             const ir = img.getBoundingClientRect();
             const cr = editorCanvas.getBoundingClientRect();
-            const elX = ir.left - cr.left, elY = ir.top - cr.top;
-            const elW = Math.max(1, ir.width), elH = Math.max(1, ir.height);
+            const elX = (ir.left - cr.left)/editorScale, elY = (ir.top - cr.top)/editorScale;
+            const elW = Math.max(1, ir.width/editorScale), elH = Math.max(1, ir.height/editorScale);
             const natW = originalImage.naturalWidth, natH = originalImage.naturalHeight;
             const elRatio = elW / elH, natRatio = natW / natH;
             let cW, cH, cX, cY;
@@ -875,7 +910,6 @@
 
         editorArea?.addEventListener('mousedown', function(e) {
             if (e.button !== 0) return;
-            if (editorScale > 1) return; // 缩放时禁用裁剪交互
             if (!originalImage || editorCanvas.width === 0 || !cropRect) return;
             const p = getCanvasCoords(e);
             const mode = hitTest(p.x, p.y);
@@ -894,7 +928,7 @@
         // mousemove：拖拽中更新框；非拖拽时按命中区域设光标。
         // 绑在 document 上（而非 editorArea），避免事件冒泡不稳定导致框内 hover 失效
         document.addEventListener('mousemove', function(e) {
-            if (editorScale > 1 || !cropRect) return;
+            if (!cropRect) return;
             const p = getCanvasCoords(e);
             if (dragMode) {
                 const b = imgBoundsInCanvas();  // 约束在图片实际显示区内
@@ -1006,17 +1040,9 @@
         // === 旋转操作（前端 Canvas） ===
         function rotateImage(degrees) {
             if (!originalImage) return;
-            // 暂存态禁止旋转：旋转会自动落盘，与未保存的裁剪/缩放/超清放大冲突
-            if (editorDirty) {
-                showNotification('请先保存或重置当前编辑，再进行旋转', 'warning');
-                return;
-            }
-            // 捕获发起旋转时的索引。旋转结果要等 dataURL 解码完（大图几十到几百 ms）才在
-            // onload 里落地，窗口期内用户完全可能翻页；而 editorDirty 原先只在 onload 里
-            // 置位，navigateTo 的守卫此刻看到的还是 false —— 它不拦，旧图的像素随后会被
-            // saveImage() 按**新的** currentIndex 写到新文件名上，原图不可撤销地被覆盖。
-            // 故：发起时就置 dirty（从源头挡住切图）+ 快照索引，回调里再比对一次，
-            // 索引变了就整体放弃落盘。写法与 runUpscale / runRemoveBg 的守卫一致。
+            if (brushMode) exitBrushMode();
+            if (_sam2Mode) exitSam2Mode();
+            rememberImage();
             const opIndex = currentIndex;
             editorDirty = true;
             updateButtonStates();
@@ -1063,8 +1089,6 @@
                     fitImageToEditor();
                     updateImageInfo();
                     updateButtonStates();
-                    // 旋转自动保存：旋转是不可逆的方向校正，直接覆盖原图，无需用户手动点保存
-                    saveImage(true);  // silent=true：不显示"保存成功"通知
                 };
                 displayImg.src = rotatedImg.src;
             };
@@ -1077,6 +1101,7 @@
 
             // 同 rotateImage：裁剪结果是异步 onload 落地的，期间若切了图，旧图会挂到新文件上。
             // 发起时就快照索引 + 置 dirty（挡住切图），回调里比对索引、不符则放弃。
+            rememberImage();
             const opIndex = currentIndex;
             editorDirty = true;
             updateButtonStates();
@@ -1178,6 +1203,7 @@
             if (!originalImage) return;
             // 同 rotateImage / executeCrop：结果是异步 onload 落地的，期间切图会把旧图写到新文件上。
             // 发起时快照索引 + 置 dirty，回调里比对索引、不符则放弃。
+            rememberImage();
             const opIndex = currentIndex;
             editorDirty = true;
             updateButtonStates();
@@ -1318,7 +1344,7 @@
             okBtn.disabled = true;
             const url = '/upscale_realesrgan?target=' + encodeURIComponent(upscaleFilename) +
                         '&w=' + targetW + '&h=' + targetH;
-            fetch(url, { method: 'POST' })
+            datasetFetch(url, { method: 'POST' })
                 .then(r => {
                     const ct = r.headers.get('Content-Type') || '';
                     if (ct.indexOf('application/json') >= 0) {
@@ -1348,6 +1374,7 @@
                             updateButtonStates();
                             return;
                         }
+                        rememberImage(_removebgBusy);
                         originalImage = newImg;
                         editorDirty = true;
                         const displayImg = document.getElementById('editor-img');
@@ -1459,7 +1486,7 @@
             showNotification('正在加载 SAM2 模型（首次约 10 秒）...', 'info');
             // 预热：加载模型 + 算好 embedding，之后每次点击才是实时的
             const idx = currentIndex;
-            fetch('/sam2_load?target=' + encodeURIComponent(allImages[idx]), {method: 'POST'})
+            datasetFetch('/sam2_load?target=' + encodeURIComponent(allImages[idx]), {method: 'POST'})
                 .then(r => r.json())
                 .then(d => {
                     if (currentIndex !== idx) return;   // 已切图：丢弃
@@ -1498,6 +1525,7 @@
         }
 
         function updateSam2Toolbar() {
+            editById('sam2-candidates').value = _sam2CandIdx;
             const n = _sam2Points.length;
             document.getElementById('sam2-point-count').textContent = n + ' 个锚点';
             const has = n > 0;
@@ -1526,7 +1554,6 @@
         // 锚点点选：左键 = 保留(1)，Shift+左键 或 右键 = 排除(0)
         editorArea?.addEventListener('mousedown', function(e) {
             if (!_sam2Mode) return;
-            if (editorScale > 1) return;
             const isRight = e.button === 2;
             if (e.button !== 0 && !isRight) return;
             const p = getCanvasCoords(e);
@@ -1549,7 +1576,7 @@
             const filename = allImages[idx];
             const pts = _sam2Points.map(p => sam2ImgPoint(p));
             const labels = _sam2Points.map(p => p.label);
-            fetch('/sam2_predict', {
+            datasetFetch('/sam2_predict', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({target: filename, points: pts, labels: labels,
@@ -1583,10 +1610,10 @@
             const b = imgBoundsInCanvas();
             const m = new Image();
             m.onload = function() {
-                // 在图片内容矩形内绘制：mask 是原图分辨率，缩放到显示尺寸
+                if (!_sam2Mode || _sam2MaskUrl !== url) return;
                 ctx.save();
                 ctx.globalAlpha = 0.45;
-                ctx.drawImage(m, b.x, b.y, b.w, b.h);
+                drawMaskPreview(ctx,m,b);
                 ctx.restore();
                 drawSam2Points(ctx);
             };
@@ -1622,9 +1649,10 @@
                 const b = imgBoundsInCanvas();
                 const m = new Image();
                 m.onload = function() {
+                    if (!_sam2Mode || m.src !== _sam2MaskUrl) return;
                     ctx.save();
                     ctx.globalAlpha = 0.45;
-                    ctx.drawImage(m, b.x, b.y, b.w, b.h);
+                    drawMaskPreview(ctx,m,b);
                     ctx.restore();
                     drawSam2DotsOnly(ctx);
                 };
@@ -1635,6 +1663,7 @@
         }
 
         function clearSam2Overlay() {
+            ++_sam2Seq;
             if (_sam2MaskUrl) {
                 try { URL.revokeObjectURL(_sam2MaskUrl); } catch (e) {}
                 _sam2MaskUrl = null;
@@ -1659,6 +1688,7 @@
         }
         function sam2ToggleInvert() {
             _sam2Invert = !_sam2Invert;
+            drawSam2Overlay();
             updateSam2Toolbar();
         }
 
@@ -1678,7 +1708,7 @@
                         '&labels=' + encodeURIComponent(JSON.stringify(labels));
             _removebgBusy = true;
             updateButtonStates();
-            fetch(url, {method: 'POST'})
+            datasetFetch(url, {method: 'POST'})
                 .then(r => {
                     const ct = r.headers.get('Content-Type') || '';
                     if (ct.indexOf('application/json') >= 0) {
@@ -1697,6 +1727,7 @@
                             URL.revokeObjectURL(objectUrl);
                             _removebgBusy = false; updateButtonStates(); return;
                         }
+                        rememberImage(_removebgBusy);
                         originalImage = newImg;
                         editorDirty = true;
                         const displayImg = document.getElementById('editor-img');
@@ -1738,7 +1769,7 @@
             okBtn.disabled = true;
             const url = '/remove_background?target=' + encodeURIComponent(filename) +
                         '&bg_color=' + encodeURIComponent(bgColor);
-            fetch(url, { method: 'POST' })
+            datasetFetch(url, { method: 'POST' })
                 .then(r => {
                     const ct = r.headers.get('Content-Type') || '';
                     if (ct.indexOf('application/json') >= 0) {
@@ -1766,6 +1797,7 @@
                             updateButtonStates();
                             return;
                         }
+                        rememberImage(_removebgBusy);
                         originalImage = newImg;
                         editorDirty = true;
                         const displayImg = document.getElementById('editor-img');
@@ -1808,9 +1840,9 @@
         let brushMode = false;          // 是否处于笔刷模式
         let brushPainting = false;      // 正在涂抹（mousedown~mouseup）
         let brushLast = null;           // 上一笔画点（显示坐标），用于连线
-        let brushUndoStack = [];        // 撤销栈：每笔开始前的 img.src dataURL，上限 20
+        let brushMaskPending = false;
         let rmbgSourceCanvas = null;    // 恢复笔刷的数据来源：进模式时的原图快照
-        const BRUSH_UNDO_MAX = 20;
+
 
         function brushType() {
             const el = document.querySelector('input[name="brush-mode"]:checked');
@@ -1882,8 +1914,9 @@
                 showNotification('无法读取当前图片像素，Alpha 修补不可用', 'error');
                 return false;
             }
+            if (comparisonSource) rmbgSourceCanvas.getContext('2d').drawImage(comparisonSource,0,0);
             brushMode = true;
-            brushUndoStack = [];
+            brushMaskPending = false;
             document.getElementById('brush-toolbar').classList.remove('hidden');
             updateBrushCursor();
             updateBrushUndoButton();
@@ -1895,7 +1928,7 @@
             brushMode = false;
             brushPainting = false;
             brushLast = null;
-            brushUndoStack = [];
+            brushMaskPending = false;
             rmbgSourceCanvas = null;
             document.getElementById('brush-toolbar').classList.add('hidden');
             // 笔画已实时烘焙进 img，覆盖层清掉即可
@@ -1916,86 +1949,58 @@
         }
 
         function updateBrushUndoButton() {
-            document.getElementById('btn-brush-undo').disabled = brushUndoStack.length === 0;
-        }
-
-        // 显示坐标 → 原图像素坐标（canvas 与 img 同尺寸，复用 executeCrop 的换算）
-        function brushImgCoords(x, y) {
-            const img = document.getElementById('editor-img');
-            const b = imgBoundsInCanvas();
-            const sx = originalImage.naturalWidth / img.clientWidth;
-            const sy = originalImage.naturalHeight / img.clientHeight;
-            return {
-                x: (x - b.x) * sx,
-                y: (y - b.y) * sy,
-                r: brushRadius() * ((sx + sy) / 2)
-            };
-        }
-
-        // 在离屏画布上按原图分辨率画一笔（烘焙用，不丢显示精度）
-        function paintStrokeOn(offCtx, from, to) {
-            offCtx.lineCap = 'round';
-            offCtx.lineJoin = 'round';
-            offCtx.lineWidth = to.r * 2;
-            offCtx.beginPath();
-            offCtx.moveTo(from.x, from.y);
-            offCtx.lineTo(to.x, to.y);
-            offCtx.stroke();
+            document.getElementById('btn-brush-undo').disabled = undoImages.length === 0;
         }
 
         // 把显示 canvas 上未烘焙的笔画按 scale 烘焙进 img（每笔结束后调用）
         // 幂等：烘焙后清空显示 canvas，重复调用无副作用
         function bakeBrushToImg() {
+            if (!brushMaskPending) return;
             const canvas = document.getElementById('editor-canvas');
             const img = document.getElementById('editor-img');
             if (canvas.width === 0 || canvas.height === 0 || !img.naturalWidth) return;
-            const b = imgBoundsInCanvas();
-            const sx = originalImage.naturalWidth / img.clientWidth;
-            const sy = originalImage.naturalHeight / img.clientHeight;
-
             const off = document.createElement('canvas');
             off.width = img.naturalWidth; off.height = img.naturalHeight;
             const octx = off.getContext('2d');
             octx.drawImage(img, 0, 0);
 
-            // 显示层笔画 → 原图分辨率：把显示 canvas 平移到图片内容原点后整体放大
-            octx.save();
-            octx.setTransform(sx, 0, 0, sy, -b.x * sx, -b.y * sy);
-            octx.drawImage(canvas, 0, 0);
-            octx.restore();
+            brushMaskPending = false;
+            const layer = document.createElement('canvas');
+            layer.width = off.width; layer.height = off.height;
+            const mask = layer.getContext('2d');
+            mask.drawImage(canvas, 0, 0, off.width, off.height);
+            octx.globalCompositeOperation = 'destination-out';
+            octx.drawImage(layer,0,0);
+            if (brushType()==='restore') {
+                mask.globalCompositeOperation='source-in'; mask.drawImage(rmbgSourceCanvas,0,0);
+                octx.globalCompositeOperation='source-over'; octx.drawImage(layer,0,0);
+            }
+            editorDirty=true;
+
 
             const dataUrl = off.toDataURL('image/png');
             img.dataset.hasAlpha = '1';  // 涂抹必然产生透明像素，跳过下次全图检测
             // 先绑 onload 再设 src（缓存命中时同步加载会错过 onload）
+            const zoom = [editorScale, editorPanX, editorPanY];
+            img.addEventListener('load', () => requestAnimationFrame(()=>{
+                if (img.src===dataUrl) { [editorScale,editorPanX,editorPanY]=zoom;applyEditorTransform(); }
+            }), {once:true});
             img.onload = function() {
                 fitImageToEditor();
                 updateButtonStates();
             };
             img.src = dataUrl;
+            originalImage = img;
             const ctx = canvas.getContext('2d');
             ctx.clearRect(0, 0, canvas.width, canvas.height);
         }
 
-        function brushUndo() {
-            if (!brushUndoStack.length) return;
-            const prev = brushUndoStack.pop();
-            const img = document.getElementById('editor-img');
-            img.onload = function() {
-                fitImageToEditor();
-                updateButtonStates();
-            };
-            img.src = prev;
-            delete img.dataset.hasAlpha;  // 撤销后重新检测
-            updateBrushUndoButton();
-        }
 
         editorArea?.addEventListener('mousedown', function(e) {
             if (!brushMode || e.button !== 0) return;
-            if (editorScale > 1) return;   // 缩放时禁用画笔（同裁剪）
+            rememberImage();
             const p = getCanvasCoords(e);
-            // 每笔开始前把当前状态压栈（烘焙后的 img.src 即上一笔结果）
-            brushUndoStack.push(document.getElementById('editor-img').src);
-            if (brushUndoStack.length > BRUSH_UNDO_MAX) brushUndoStack.shift();
+            brushMaskPending = true;
             updateBrushUndoButton();
             brushPainting = true;
             brushLast = p;
@@ -2004,43 +2009,20 @@
         });
 
         function drawBrushDot(p) {
-            const canvas = document.getElementById('editor-canvas');
-            const ctx = canvas.getContext('2d');
-            const c = brushImgCoords(p.x, p.y);
-            ctx.save();
-            applyBrushComposite(ctx);
-            ctx.beginPath();
-            ctx.arc(p.x, p.y, brushRadius(), 0, Math.PI * 2);
-            ctx.fill();
-            ctx.restore();
-        }
-
-        // 显示层与烘焙层用同一 composite：擦除 destination-out / 恢复 source-atop
-        function applyBrushComposite(ctx) {
-            if (brushType() === 'restore') {
-                ctx.globalCompositeOperation = 'source-atop';
-                ctx.fillStyle = ctx.createPattern(rmbgSourceCanvas, 'no-repeat');
-            } else {
-                ctx.globalCompositeOperation = 'destination-out';
-                ctx.fillStyle = '#000';
-            }
+            const ctx=editorCanvas.getContext('2d'), r=brushRadius();
+            const hardness=Number(editById('brush-hardness').value)/100;
+            const gradient=ctx.createRadialGradient(p.x,p.y,0,p.x,p.y,r);
+            const color = brushType()==='restore'?'20,180,120':'240,80,60';
+            gradient.addColorStop(hardness,'rgb('+color+')');
+            gradient.addColorStop(1,'rgba('+color+',0)');
+            ctx.fillStyle=gradient;ctx.fillRect(p.x-r,p.y-r,r*2,r*2);
         }
 
         document.addEventListener('mousemove', function(e) {
             if (!brushMode || !brushPainting) return;
-            const p = getCanvasCoords(e);
-            const canvas = document.getElementById('editor-canvas');
-            const ctx = canvas.getContext('2d');
-            ctx.save();
-            applyBrushComposite(ctx);
-            ctx.lineWidth = brushRadius() * 2;
-            ctx.lineCap = 'round';
-            ctx.lineJoin = 'round';
-            ctx.beginPath();
-            ctx.moveTo(brushLast.x, brushLast.y);
-            ctx.lineTo(p.x, p.y);
-            ctx.stroke();
-            ctx.restore();
+            const p=getCanvasCoords(e), dx=p.x-brushLast.x, dy=p.y-brushLast.y;
+            const steps=Math.ceil(Math.hypot(dx,dy)/Math.max(1,brushRadius()/3));
+            for(let i=1;i<=steps;i++) drawBrushDot({x:brushLast.x+dx*i/steps,y:brushLast.y+dy*i/steps});
             brushLast = p;
         });
 
@@ -2061,7 +2043,7 @@
             const w = parseInt(document.getElementById('crop-w').value);
             const h = parseInt(document.getElementById('crop-h').value);
             if (w > 0 && h > 0) {
-                try { localStorage.setItem('crop_target', JSON.stringify([w, h])); } catch (e) {}
+                try { localStorage.setItem(datasetKey('crop_target'), JSON.stringify([w, h])); } catch (e) {}
                 initCropRect();
             }
         }
@@ -2099,7 +2081,7 @@
             const filename = allImages[alphaIndex];
             btn.disabled = true;
             btn.innerHTML = '<i class="fa fa-spinner fa-spin mr-1.5"></i> 处理中...';
-            fetch('/batch_alpha_to_white?color=' + encodeURIComponent(color) + '&target=' + encodeURIComponent(filename), {method: 'POST'})
+            datasetFetch('/batch_alpha_to_white?color=' + encodeURIComponent(color) + '&target=' + encodeURIComponent(filename), {method: 'POST'})
                 .then(r => r.json())
                 .then(data => {
                     btn.disabled = false;
@@ -2136,7 +2118,7 @@
             let streamCompleted = false;  // 是否收到 complete/fatal 这类「有结论的收尾」事件
             let streamError = null;       // 错误信息（error 事件累积 / fatal 事件的 data.error）
 
-            fetch('/batch_alpha_to_white?color=' + encodeURIComponent(color), {method: 'POST'})
+            datasetFetch('/batch_alpha_to_white?color=' + encodeURIComponent(color), {method: 'POST',headers:{'Content-Type':'application/json'}, body:JSON.stringify({images:imageScope()})})
             .then(r => {
                 const ct = r.headers.get('Content-Type') || '';
                 if (ct.includes('application/json')) {
@@ -2294,7 +2276,7 @@
         // === 保存 ===
         // silent=true 时静默保存（不显示"保存成功"通知），用于旋转等自动保存场景
         function saveImage(silent) {
-            if (!editorDirty) return;
+            if (!editorDirty || !currentImageVersion) return;
 
             // 使用当前显示的图片（editor-img）导出，确保保存的是用户实际看到的内容。
             // 不依赖 originalImage 变量，因为缩放/裁剪后 originalImage 可能已被后续操作覆盖。
@@ -2307,6 +2289,8 @@
             // 「发起保存时正在编辑的那张」，且回调里只在用户仍停留在该图时刷新其预览。
             const saveIndex = currentIndex;
             const saveFilename = allImages[saveIndex];
+            const savedSource = displayImg.src;
+            const savedVersion = currentImageVersion;
 
             const btn = document.getElementById('btn-save');
             btn.disabled = true;
@@ -2328,8 +2312,9 @@
                 }
                 const fd = new FormData();
                 fd.append('filename', saveFilename);
+                fd.append('version', savedVersion);
                 fd.append('image', blob, saveFilename);
-                fetch('/process_image', {
+                datasetFetch('/process_image', {
                     method: 'POST',
                     body: fd
                 })
@@ -2337,6 +2322,10 @@
                 .then(data => {
                     if (data.success) {
                         if (currentIndex === saveIndex) {
+                            currentImageVersion = data.version;
+                            if (displayImg.src !== savedSource) {
+                                allImages[saveIndex] = data.filename; rebuildFileList(); updateNavUI(); return;
+                            }
                             editorDirty = false;
                             if (!silent) showNotification('保存成功 (' + data.width + 'x' + data.height + ')', 'success');
                             if (data.filename !== allImages[saveIndex]) {
@@ -2383,15 +2372,14 @@
             document.getElementById('btn-crop').disabled = currentIndex < 0;
             document.getElementById('btn-reset').disabled = currentIndex < 0;
             document.getElementById('btn-save').disabled = !editorDirty;
-            // 暂存态（editorDirty，裁剪/缩放/超清放大/背景移除后）禁止旋转和透明转色底：
-            // 这两者会自动落盘覆盖原图，与暂存态冲突。需先保存或重置才能执行。
+            // 后端处理读取磁盘图片，先保存本地修改。
             const blockedByDirty = editorDirty;
-            document.getElementById('btn-rotate').disabled = currentIndex < 0 || blockedByDirty;
+            document.getElementById('btn-rotate').disabled = currentIndex < 0 || _upscaleBusy || _removebgBusy;
             document.getElementById('btn-alpha').disabled = currentIndex < 0 || blockedByDirty;
             // 超清放大按钮：放大进行中强制禁用并显示 spinner，其余按是否选中图片决定。
             // 统一在这里管理，避免重置/切图等异步 onload 误改放大中按钮状态。
             const upscaleBtn = document.getElementById('btn-upscale');
-            upscaleBtn.disabled = _upscaleBusy || currentIndex < 0;
+            upscaleBtn.disabled = _upscaleBusy || currentIndex < 0 || blockedByDirty;
             upscaleBtn.innerHTML = _upscaleBusy
                 ? '<i class="fa fa-spinner fa-spin mr-1.5"></i> 放大中...'
                 : '<i class="fa fa-diamond mr-1.5"></i> 超清放大';
@@ -2421,7 +2409,7 @@
             const target = (currentIndex >= 0 && allImages[currentIndex])
                 ? '/tag_editor#' + encodeURIComponent(allImages[currentIndex])
                 : '/tag_editor';
-            navigateAway(target);
+            navigateAway(datasetUrl(target));
             return false;  // 阻止 a 标签默认跳转（由 navigateAway 处理）
         }
 
@@ -2438,18 +2426,18 @@
             // 后面还有「初始化」（文件列表 + 导航），不包住的话异常会中断整个脚本，
             // 表现是文件列表一片空白。读写各包一层，坏了只是记不住颜色。
             try {
-                const saved = localStorage.getItem('alpha_bg_color');
+                const saved = localStorage.getItem(datasetKey('alpha_bg_color'));
                 if (saved) ci.value = saved;
             } catch (e) {}
             ci.addEventListener('change', function() {
-                try { localStorage.setItem('alpha_bg_color', this.value); } catch (e) {}
+                try { localStorage.setItem(datasetKey('alpha_bg_color'), this.value); } catch (e) {}
             });
         })();
 
         // 裁剪目标分辨率记忆
         (function() {
             try {
-                const t = JSON.parse(localStorage.getItem('crop_target'));
+                const t = JSON.parse(localStorage.getItem(datasetKey('crop_target')));
                 if (Array.isArray(t) && t.length === 2 && t[0] > 0 && t[1] > 0) {
                     document.getElementById('crop-w').value = t[0];
                     document.getElementById('crop-h').value = t[1];
@@ -2464,6 +2452,7 @@
             // URIError，异常会中断初始化，文件列表与导航全都不执行。解不开就按空 hash 处理。
             let hashName = '';
             try { hashName = decodeURIComponent(window.location.hash.slice(1)); } catch (e) { hashName = ''; }
+            hashName ||= localStorage.getItem(datasetKey('image'));
             const hashIndex = hashName ? allImages.indexOf(hashName) : -1;
             navigateTo(hashIndex >= 0 ? hashIndex : 0);
             // 延迟启动 ResizeObserver，确保 DOM 稳定

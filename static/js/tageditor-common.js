@@ -48,6 +48,7 @@ function showNotification(message, type) {
 // 旧版不看弹窗状态，「未保存修改」确认框弹出时按 → 会在遮罩底下真的切图，
 // 用户点「取消」已来不及。加新弹窗时沿用同一结构，这里就天然覆盖。
 function _anyModalOpen() {
+    if (document.querySelector('dialog[open]')) return true;
     const overlays = document.querySelectorAll('div.fixed.inset-0');
     for (let i = 0; i < overlays.length; i++) {
         if (!overlays[i].classList.contains('hidden')) return true;

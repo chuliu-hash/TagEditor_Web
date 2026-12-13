@@ -32,18 +32,23 @@ echo.
 
 set RC=0
 
-echo [1/2] tests\test_invariants.py  (the "do not regress" assertions)
+echo [1/3] tests\test_invariants.py  (the "do not regress" assertions)
 "%PYEXE%" tests\test_invariants.py
 if errorlevel 1 set RC=1
 echo.
 
-echo [2/2] tests\test_mutations.py   (each assertion vs. a real injected defect)
+echo [2/3] tests\test_library.py     (isolated dataset integration tests)
+"%PYEXE%" tests\test_library.py
+if errorlevel 1 set RC=1
+echo.
+
+echo [3/3] tests\test_mutations.py   (each assertion vs. a real injected defect)
 "%PYEXE%" tests\test_mutations.py
 if errorlevel 1 set RC=1
 echo.
 
 if %RC% equ 0 (
-    echo verify: PASS - both scripts green
+    echo verify: PASS - all scripts green
 ) else (
     echo verify: FAIL - see the output above
 )

@@ -8,6 +8,8 @@
     <link href="https://cdn.jsdelivr.net/npm/font-awesome@4.7.0/css/font-awesome.min.css" rel="stylesheet">
     <!-- 四页共享的前端工具函数（escapeHtml/通知/确认框/Esc 关弹窗）。必须先于内联脚本。 -->
     <script src="/static/js/tageditor-common.js"></script>
+    <script src="/static/js/dataset.js"></script>
+    <script src="/static/js/prompt-versions.js"></script>
     <script>
         tailwind.config = {
             theme: {
@@ -186,7 +188,7 @@
             <div class="flex-1 min-w-0 bg-white rounded-lg shadow-sm border border-gray-200 flex flex-col overflow-hidden">
                 <div class="px-4 py-2 border-b border-gray-100 flex items-center justify-between shrink-0">
                     <span class="text-xs font-semibold text-gray-600">输入</span>
-                    <span class="text-xs text-gray-400">本页与标签编辑独立，不读取任何标签文件</span>
+                    <span class="text-xs text-gray-400">仅在应用到图片时写入标注</span>
                 </div>
                 <div class="pt-scroll flex-1 overflow-y-auto p-4 flex flex-col gap-3">
                     <div>
@@ -205,6 +207,13 @@
                                   placeholder="精简到 20 个标签以内并去掉查不到的假标签；背景按图片改成室内夜景"
                                   class="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs leading-relaxed focus:outline-none focus:border-primary"></textarea>
                     </div>
+                    <details class="text-xs space-y-2">
+                        <summary class="cursor-pointer">标签约束与要求模板</summary>
+                        <label>固定前缀<input id="pt-fixed" class="w-full border rounded p-1" onchange="promptRules()" placeholder="按顺序添加，逗号分隔"></label>
+                        <label>锁定原标签<input id="pt-locked" class="w-full border rounded p-1" onchange="promptRules()" placeholder="阻止删除及改写"></label>
+                        <label>排除标签<input id="pt-excluded" class="w-full border rounded p-1" onchange="promptRules()" placeholder="锁定优先于排除"></label>
+                        <button onclick="saveRequestTemplate()">保存模板</button>　<button onclick="requestTemplates()">使用模板</button>
+                    </details>
                     <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
                         <label class="flex items-center gap-1 text-xs text-gray-600" title="开放 search_tags / tag_detail / tag_groups 三个检索工具">
                             <input id="pt-opt-db" type="checkbox" checked class="accent-primary"> 用标签库
@@ -271,6 +280,8 @@
                     <div>
                         <div class="flex items-center justify-between mb-1">
                             <span class="text-xs font-semibold text-gray-600">最终提示词</span>
+                            <button class="text-xs text-blue-700" onclick="promptVersions()">版本对比</button>
+                            <button class="text-xs text-blue-700" onclick="applyToImage()">应用到图片</button>
                             <button onclick="regenFinal()" class="text-xs text-primary hover:underline">
                                 <i class="fa fa-refresh mr-0.5"></i>按勾选重算
                             </button>
@@ -631,7 +642,7 @@
                     if (d.result) renderResult(d.result);
                     else clearResultPanel();
                     updateSessionInfo(d);
-                    try { history.replaceState(null, '', '?sid=' + encodeURIComponent(_sid)); } catch (e) {}
+                    try { history.replaceState(null, '', datasetUrl('?sid=' + encodeURIComponent(_sid))); } catch (e) {}
                     if (then) then();
                 })
                 .catch(function() {
@@ -714,7 +725,7 @@
                             setInputs('', '');
                             clearResultPanel();
                             updateSessionInfo({});
-                            try { history.replaceState(null, '', '?sid=' + encodeURIComponent(_sid)); } catch (e) {}
+                            try { history.replaceState(null, '', datasetUrl('?sid=' + encodeURIComponent(_sid))); } catch (e) {}
                             showNotification('已新建会话', 'success');
                         })
                         .catch(function() { showNotification('新建会话失败', 'error'); });
@@ -880,6 +891,7 @@
             renderWarnings(data.warnings || []);
             document.getElementById('pt-caption').value = data.caption || '';
             document.getElementById('pt-caption-note').textContent = data.caption_note || '';
+            promptRules(true);
             renderDiff();
             onCaptionInput();
             regenFinal(true);
@@ -974,7 +986,7 @@
                 }
                 html += '<label class="pt-row' + (d.checked ? '' : ' is-off') + '" data-op="' + d.op + '">' +
                     '<input type="checkbox" class="pt-check mt-0.5 shrink-0 accent-primary"' + (d.checked ? ' checked' : '') +
-                    ' onchange="toggleRow(' + i + ', this.checked)">' +
+                    (d.locked ? ' disabled title="已锁定"' : '') + ' onchange="toggleRow(' + i + ', this.checked)">' +
                     '<span class="badge">' + OP_NAMES[d.op] + '</span>' +
                     '<span class="flex-1 min-w-0 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">' +
                         '<span>' + nameHtml + '</span>' + st +
@@ -1003,14 +1015,16 @@
         }
 
         function toggleRow(i, checked) {
+            if (_ptDiff[i].locked) { renderDiff(); return; }
             _ptDiff[i].checked = checked;
             renderDiff();
-            renderTags();
+            regenFinal();
         }
 
         // 用库内近似标签原地替换该行（不重跑模型）
         function applySuggestion(i, k) {
             var d = _ptDiff[i];
+            if (d.locked) return;
             var sug = d.suggestions[k];
             if (!sug) return;
             if (d.op !== 'add' && d.op !== 'modify') d.from = d.tag;
@@ -1023,7 +1037,7 @@
             d.suggestions = [];      // 换过名字后旧建议已失效
             d.reason = '手动改用库内真实标签 ' + sug.name;
             renderDiff();
-            renderTags();
+            regenFinal();
             showNotification('已换成 ' + sug.name, 'success');
         }
 
@@ -1060,7 +1074,7 @@
                 var t2 = effectiveTag(_ptDiff[j]);
                 if (t2) out.push(t2);
             }
-            return out.join(', ');
+            return constrainedTags(out).join(', ');
         }
 
         function composeFinal() {
@@ -1448,7 +1462,7 @@
                     applyImages(data);
                     setInputs('', '');
                     updateSessionInfo({});
-                    try { history.replaceState(null, '', '?sid=' + encodeURIComponent(_sid)); } catch (e) {}
+                    try { history.replaceState(null, '', datasetUrl('?sid=' + encodeURIComponent(_sid))); } catch (e) {}
                 })
                 .catch(function() { showNotification('初始化失败，请刷新页面', 'error'); });
         }

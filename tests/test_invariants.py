@@ -511,6 +511,92 @@ def test_atomic_write_concurrent_same_file():
 # ═══════════════════════════════════════════════════════════════════════════
 
 @case
+def test_safe_rename_and_bad_annotation_isolation():
+    import app as module
+    from pathlib import Path
+    from unittest.mock import patch
+    from tageditor.image.tagger import _pending_images
+    from tageditor.core.annotations import update_annotation, AnnotationConflict
+
+    with tempfile.TemporaryDirectory() as folder, patch.dict(module.app.config, UPLOAD_FOLDER=folder), \
+            patch('tageditor.ops.file_ops._get_image_size', return_value=(1, 1)):
+        root = Path(folder)
+        client = module.app.test_client()
+        (root / 'a.png').write_bytes(b'original')
+        version = update_annotation(folder, 'a', tags=['cat'])
+        conflict = root / 'b-1x1-1.annotation.json'
+        conflict.write_text('{}')
+        def snapshot():
+            return {path.name: path.read_bytes() for path in root.iterdir()}
+        before = snapshot()
+        eq(client.post('/rename_files', json={'name': 'b'}).status_code, 409, '冲突拒绝')
+        eq(snapshot(), before, '冲突不改文件')
+        rename = os.rename
+        def simulate_lock(source, target):
+            if target.endswith('c-1x1-1.annotation.json'):
+                raise PermissionError('busy')
+            rename(source, target)
+        with patch('os.rename', simulate_lock):
+            eq(client.post('/rename_files', json={'name': 'c'}).status_code, 409, '回滚')
+        eq(snapshot(), before, '全部原样恢复')
+        (root / 'b-1x1-1.png').touch()
+        _, pending, failures = _pending_images(folder, 'description')
+        eq(list(pending), ['a.png'], '有效图片继续处理')
+        eq(failures[0]['item'], 'b-1x1-1.png', '隔离损坏标注')
+        update_annotation(folder, 'a', tags=['manual'])
+        try:
+            update_annotation(folder, 'a', tags=['old'], expected=version)
+        except AnnotationConflict:
+            pass
+        else:
+            raise AssertionError('过期推理结果不得覆盖新标注')
+
+
+@case
+def test_annotation_roundtrip():
+    import io
+    import json
+    import zipfile
+    from pathlib import Path
+    from unittest.mock import patch
+    import app as module
+    from tageditor.core.annotations import parse_txt, training_text
+    from tageditor.image.tagger import _collect_untagged
+
+    with tempfile.TemporaryDirectory() as folder, patch.dict(module.app.config, UPLOAD_FOLDER=folder), \
+            patch('tageditor.translate.translation._lookup_cn_from_db', return_value={}):
+        client = module.app.test_client()
+        description = '猫, 在草地上。\n\n第二段'
+        source = 'cat, grass\r\n' + description
+        response = client.post('/upload', data={'files': [
+            (io.BytesIO(source.encode('utf-8-sig')), 'a.txt'), (io.BytesIO(b'image'), 'a.png')]})
+        eq(response.status_code, 302, '上传成功')
+        path = Path(folder, 'a.annotation.json')
+        eq(json.loads(path.read_text(encoding='utf-8')),
+           {'tags': ['cat', 'grass'], 'description': description}, '结构化保存')
+        ok(not list(Path(folder).glob('*.txt')), '上传不产生 TXT')
+        eq(_collect_untagged(folder)[1], [], '已有标签跳过')
+        eq(client.post('/filter_images', json={'keyword': '草地'}).json['images'], [], '过滤只匹配标签')
+        client.post('/save_caption/a.png', json={'tags': ['CAT', 'cat']})
+        client.post('/find_replace', json={'find': 'cat', 'replace': 'kitten'})
+        eq(client.get('/get_caption/a.png').json['description'], description, '批量编辑保留描述')
+        single_line = '猫, 在草地上。 第二段'
+        eq(client.post('/export_zip', json={'format': 'description'}).status_code, 400, '拒绝纯描述导出')
+        for mode, expected in [('tags', 'kitten'), ('combined', 'kitten\n' + single_line)]:
+            with client.post('/export_zip', json={'format': mode}) as response:
+                with zipfile.ZipFile(io.BytesIO(response.data)) as archive:
+                    eq(archive.read('train/a.txt').decode(), expected, mode)
+                    eq(sorted(archive.namelist()), ['train/a.png', 'train/a.txt'], '不导出 JSON')
+        client.post('/clear_all', json={'mode': 'nl'})
+        eq(json.loads(path.read_text(encoding='utf-8')), {
+            'tags': ['kitten'], 'description': '',
+            'metadata': {'tag_source': 'manual', 'reviewed': False, 'description_source': 'manual'}
+        }, '仅清除描述并记录来源')
+        record = {'tags': [], 'description': description}
+        eq(parse_txt(training_text(record, 'combined')), {'tags': [], 'description': single_line}, '空首行保留')
+
+
+@case
 def test_prepend_tags_is_idempotent():
     """重复点「添加触发词」不能累积（原先是 mychar, mychar, mychar）。"""
     import app as m
@@ -524,7 +610,8 @@ def test_prepend_tags_is_idempotent():
             f.write('1girl, solo')
         for _ in range(3):
             c.post('/prepend_tags', json={'triggers': 'mychar', 'position': 'start'})
-        eq(open(os.path.join(tmp, 'a.txt'), encoding='utf-8').read(),
+        from tageditor.core.annotations import read_annotation
+        eq(', '.join(read_annotation(tmp, 'a')['tags']),
            'mychar, 1girl, solo', '重复点击不得累积')
         eq(sorted(os.listdir(real)), before, '真实 uploads 不得被触碰')
     finally:
@@ -544,7 +631,8 @@ def test_prepend_idempotent_is_item_wise_not_substring():
         with open(os.path.join(tmp, 'a.txt'), 'w', encoding='utf-8') as f:
             f.write('my_character, solo')
         c.post('/prepend_tags', json={'triggers': 'mychar', 'position': 'start'})
-        got = open(os.path.join(tmp, 'a.txt'), encoding='utf-8').read()
+        from tageditor.core.annotations import read_annotation
+        got = ', '.join(read_annotation(tmp, 'a')['tags'])
         ok(got.startswith('mychar, my_character'), '应按整项判定，实际 %r' % got)
     finally:
         m.app.config['UPLOAD_FOLDER'] = real
@@ -563,7 +651,8 @@ def test_find_replace_is_exact_match():
         with open(os.path.join(tmp, 'a.txt'), 'w', encoding='utf-8') as f:
             f.write('1girl, solo, solo_focus')
         c.post('/find_replace', json={'find': 'solo', 'replace': 'alone'})
-        eq(open(os.path.join(tmp, 'a.txt'), encoding='utf-8').read(),
+        from tageditor.core.annotations import read_annotation
+        eq(', '.join(read_annotation(tmp, 'a')['tags']),
            '1girl, alone, solo_focus', '子串不该被替换')
     finally:
         m.app.config['UPLOAD_FOLDER'] = real

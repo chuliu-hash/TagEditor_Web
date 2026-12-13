@@ -405,9 +405,9 @@ def allowed_file(filename, file_type='image'):
 def get_image_files(upload_folder):
     """获取所有图片文件，按文件名自然排序"""
     files = []
-    for filename in os.listdir(upload_folder):
-        if allowed_file(filename, 'image'):
-            files.append(filename)
+    for entry in os.scandir(upload_folder):
+        if allowed_file(entry.name, 'image') and entry.is_file(follow_symlinks=False):
+            files.append(entry.name)
 
     def natural_sort_key(s):
         return [int(c) if c.isdigit() else c.lower() for c in re.split(r'(\d+)', s)]

@@ -89,23 +89,30 @@
             </div>
             <!-- 第二行：功能按钮分组（上传 | 处理 | 清理） -->
             <div class="flex flex-wrap items-center gap-1.5 mt-2">
-                <!-- 上传组 -->
-                <label for="file-upload" class="flex items-center justify-center bg-primary hover:bg-primary/90 text-white font-medium py-1.5 px-3 rounded-lg cursor-pointer transition-all text-xs">
+                <select id="datasets" class="text-xs border rounded p-1 max-w-32" aria-label="数据集"><option value="">默认数据集</option></select>
+                <button onclick="showQuality()" class="text-xs border rounded px-2 py-1">数据检查</button>
+                <button onclick="showHistory()" class="text-xs border rounded px-2 py-1">操作历史</button>
+                <button id="new-dataset" class="text-xs text-blue-700">＋ 新建</button>
+                <label title="同名 TXT 首行是标签，后续各行是描述。纯描述可留空首行或用 .nl.txt" for="file-upload" class="flex items-center justify-center bg-primary hover:bg-primary/90 text-white font-medium py-1.5 px-3 rounded-lg cursor-pointer transition-all text-xs">
                     <i class="fa fa-upload mr-1.5"></i> 上传文件夹
                 </label>
+                <label class="text-xs border rounded p-1 cursor-pointer">导入 TXT<input class="hidden" type="file" accept=".txt" name="files" multiple form="text-import" onchange="importFiles(this.form)"></label>
+                <form id="text-import" class="hidden"></form>
                 <label for="image-upload" class="flex items-center justify-center bg-secondary hover:bg-secondary/90 text-white font-medium py-1.5 px-3 rounded-lg cursor-pointer transition-all text-xs">
                     <i class="fa fa-image mr-1.5"></i> 上传图片
                 </label>
-                <form id="upload-form" action="/upload" method="post" class="hidden" enctype="multipart/form-data">
+                <form id="upload-form" action="{{ url_for('file_ops.upload_files', dataset=request.args.get('dataset')) }}" method="post" class="hidden" enctype="multipart/form-data">
                     <input id="file-upload" type="file" name="files" multiple webkitdirectory
                            class="hidden" onchange="handleFolderSelect(this)">
                 </form>
-                <form id="image-upload-form" action="/upload" method="post" class="hidden" enctype="multipart/form-data">
+                <form id="image-upload-form" action="{{ url_for('file_ops.upload_files', dataset=request.args.get('dataset')) }}" method="post" class="hidden" enctype="multipart/form-data">
                     <input id="image-upload" type="file" name="files" multiple accept="image/png,image/jpeg,image/gif,image/webp"
-                           class="hidden" onchange="this.form.submit()">
+                           class="hidden" onchange="importFiles(this.form)">
                 </form>
                 <div class="w-px h-5 bg-gray-200 mx-1"></div>
                 <!-- 处理组 -->
+                <button class="text-xs text-blue-700" onclick="showModels()">模型与显存</button>
+                <button id="job-status" class="text-xs text-blue-700 border px-2 py-1 rounded" onclick="pollJob(undefined,true)">任务</button>
                 <button id="btn-auto-tag" class="flex items-center justify-center bg-accent hover:bg-accent/90 text-white font-medium py-1.5 px-3 rounded-lg cursor-pointer transition-all text-xs" onclick="openAutoTagModal()">
                     <i class="fa fa-magic mr-1.5"></i> 自动打标
                 </button>
@@ -150,6 +157,13 @@
                     <button id="file-filter-reset" onclick="resetFilter()" title="重置，显示全部图片" class="w-7 h-7 flex items-center justify-center text-gray-400 hover:text-primary hover:bg-primary/5 rounded-lg transition-colors disabled:opacity-30 disabled:cursor-not-allowed" disabled>
                         <i class="fa fa-rotate-left"></i>
                     </button>
+                </div>
+                <div class="flex flex-wrap gap-2 p-2 text-xs border-b">
+                    <select id="status-filter" onchange="applyFilter()" class="border rounded p-1 w-full" aria-label="标注状态">
+                        <option value="">全部状态</option><option value="tags">缺少标签</option><option value="description">缺少描述</option><option value="done">标注完整</option><option value="error">标注异常</option><option value="reviewed">已审核</option><option value="pending">待审核</option>
+                    </select>
+                    <button onclick="checkVisible(false)">全选结果</button><button onclick="checkVisible(true)">取消选择</button><span id="selected-count">已选 0</span>
+                    <label>批量范围 <select id="scope" class="border rounded p-1"><option value="all">全部图片</option><option value="current">当前图片</option><option value="selected">勾选图片</option><option value="filtered">筛选结果</option></select></label>
                 </div>
                 <div id="file-list" class="flex-grow overflow-y-auto overflow-x-auto">
                 </div>
@@ -196,7 +210,15 @@
                         </div>
                     </div>
                 </div>
-                <!-- 底部按钮栏 -->
+                <datalist id="tag-options"></datalist>
+                <details id="description-panel" open class="border-t px-3 py-2 text-xs">
+                    <summary class="cursor-pointer font-medium text-amber-700">自然语言描述 <span id="nl-meta" class="text-gray-500"></span></summary>
+                    <textarea id="nl-textarea" rows="3" disabled class="mt-2 w-full p-2 border rounded text-sm" placeholder="输入描述，或通过 VLM 生成"></textarea>
+                    <button onclick="navigator.clipboard.writeText(byId('nl-textarea').value)">复制描述</button>
+                    <button class="ml-3 text-blue-700" onclick="executeAutoTag('caption',true)">重新生成当前描述</button>
+                    <span id="source-info" class="ml-2 text-gray-500"></span>
+                </details>
+                <div class="px-3 py-1 text-xs flex justify-between"><label><input type="checkbox" id="reviewed"> 已审核</label><span id="save-state" role="status"></span></div>
                 <div class="flex gap-1.5 px-2 py-2.5 border-t border-gray-200 bg-gray-50">
                     <button class="flex-1 flex flex-col items-center justify-center gap-0.5 bg-secondary hover:bg-secondary/90 text-white font-medium py-1.5 px-1 rounded-md transition-all text-xs leading-tight text-center" onclick="addTag()" title="添加标签">
                         <i class="fa fa-plus"></i> 添加标签
@@ -210,7 +232,6 @@
                     <button id="btn-save" class="flex-1 flex flex-col items-center justify-center gap-0.5 bg-primary hover:bg-primary/90 text-white font-medium py-1.5 px-1 rounded-md transition-all text-xs leading-tight text-center" onclick="saveCaption()" title="保存当前标签">
                         <i class="fa fa-save"></i> 保存
                     </button>
-                    <!-- NL 按钮常显；无 .nl.txt 时 disabled 置灰不可点 -->
                     <button id="btn-nl" class="flex-1 flex flex-col items-center justify-center gap-0.5 bg-amber-600 hover:bg-amber-700 disabled:bg-gray-300 disabled:text-gray-500 disabled:hover:bg-gray-300 disabled:cursor-not-allowed text-white font-medium py-1.5 px-1 rounded-md transition-all text-xs leading-tight text-center" onclick="openNlModal()" title="编辑自然语言描述" disabled>
                         <i class="fa fa-file-text-o"></i> 自然语言描述
                     </button>
@@ -234,7 +255,13 @@
     <div id="auto-tag-modal" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center hidden">
         <div class="bg-white rounded-xl shadow-xl w-96 p-6">
             <h3 class="text-lg font-semibold text-gray-800 mb-2">选择打标方式</h3>
-            <p class="text-sm text-gray-400 mb-4">将对所有无标签的图片进行自动打标</p>
+            <div class="space-y-2 text-sm mb-4">
+                <p id="job-scope" class="text-gray-500"></p>
+                <select class="border rounded p-1" id="job-strategy"><option value="missing">仅补缺失</option><option value="overwrite">覆盖已有</option><option value="merge">合并（仅 WD14）</option></select>
+                <label><input id="manual-protection" type="checkbox" checked> 保护手动修改</label>
+                <div>WD14 阈值　常规 <input id="general-limit" class="border w-16" type="number" min="0" max="1" step="0.01">　角色 <input id="character-limit" class="border w-16" type="number" min="0" max="1" step="0.01"></div>
+                <button class="text-blue-700" onclick="executeAutoTag('refilter')">按新阈值重筛已缓存预测（无需推理）</button>
+            </div>
             <div class="space-y-3">
                 <button class="w-full flex items-center gap-3 p-4 rounded-lg border-2 border-gray-200 hover:border-secondary hover:bg-secondary/5 transition-all text-left group" onclick="executeAutoTag('wd14')">
                     <div class="w-10 h-10 rounded-full bg-secondary/10 flex items-center justify-center flex-shrink-0">
@@ -313,7 +340,7 @@
     <div id="clear-modal" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center hidden" onclick="if(event.target===this)closeClearModal()">
         <div class="bg-white rounded-xl shadow-xl w-[440px] p-6">
             <h3 class="text-lg font-semibold text-gray-800 mb-1">清空文件</h3>
-            <p class="text-sm text-gray-400 mb-4">选择要清空的内容（操作不可恢复）</p>
+            <p class="text-sm text-gray-400 mb-4"><span id="clear-scope"></span> · 可在操作历史撤销</p>
             <div class="space-y-3">
                 <button class="w-full flex items-center gap-3 p-4 rounded-lg border-2 border-gray-200 hover:border-danger hover:bg-red-50 transition-all text-left group" onclick="executeClear('all')">
                     <div class="w-10 h-10 rounded-full bg-red-50 flex items-center justify-center flex-shrink-0">
@@ -321,7 +348,7 @@
                     </div>
                     <div>
                         <div class="font-medium text-gray-800 group-hover:text-red-600">清空全部</div>
-                        <div class="text-xs text-gray-400">删除所有图片及标签(.txt)、描述(.nl.txt)</div>
+                        <div class="text-xs text-gray-400">删除范围内的图片及标注</div>
                     </div>
                 </button>
                 <button class="w-full flex items-center gap-3 p-4 rounded-lg border-2 border-gray-200 hover:border-amber-500 hover:bg-amber-50 transition-all text-left group" onclick="executeClear('nl')">
@@ -329,8 +356,8 @@
                         <i class="fa fa-pencil text-amber-600"></i>
                     </div>
                     <div>
-                        <div class="font-medium text-gray-800 group-hover:text-amber-600">仅删除自然语言描述 (.nl.txt)</div>
-                        <div class="text-xs text-gray-400">清空 VLM 生成的描述，保留图片和标签</div>
+                        <div class="font-medium text-gray-800 group-hover:text-amber-600">仅删除自然语言描述</div>
+                        <div class="text-xs text-gray-400">清空范围内的描述，保留图片和标签</div>
                     </div>
                 </button>
                 <button class="w-full flex items-center gap-3 p-4 rounded-lg border-2 border-gray-200 hover:border-indigo-500 hover:bg-indigo-50 transition-all text-left group" onclick="executeClear('tags')">
@@ -338,8 +365,8 @@
                         <i class="fa fa-tags text-indigo-500"></i>
                     </div>
                     <div>
-                        <div class="font-medium text-gray-800 group-hover:text-indigo-600">删除所有标签 (.txt + .nl.txt)</div>
-                        <div class="text-xs text-gray-400">清空全部标签文件，保留图片（可重新打标）</div>
+                        <div class="font-medium text-gray-800 group-hover:text-indigo-600">删除标签和自然语言描述</div>
+                        <div class="text-xs text-gray-400">清空范围内的标注，保留图片（可重新打标）</div>
                     </div>
                 </button>
             </div>
@@ -431,24 +458,24 @@
     <div id="export-modal" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center hidden" onclick="if(event.target===this)closeExportModal()">
         <div class="bg-white rounded-xl shadow-xl w-80 p-6">
             <h3 class="text-lg font-semibold text-gray-800 mb-2">导出 ZIP</h3>
-            <p class="text-sm text-gray-400 mb-4">选择要导出的标签版本</p>
+            <p class="text-sm text-gray-400 mb-4">选择训练 TXT 格式。每张图片附同名文本，所选内容为空时仅导出图片。</p>
             <div class="space-y-3">
-                <button class="w-full flex items-center gap-3 p-4 rounded-lg border-2 border-gray-200 hover:border-secondary hover:bg-secondary/5 transition-all text-left group" onclick="executeExport('txt')">
+                <button class="w-full flex items-center gap-3 p-4 rounded-lg border-2 border-gray-200 hover:border-secondary hover:bg-secondary/5 transition-all text-left group" onclick="executeExport('tags')">
                     <div class="w-10 h-10 rounded-full bg-secondary/10 flex items-center justify-center flex-shrink-0">
                         <i class="fa fa-tags text-secondary"></i>
                     </div>
                     <div>
-                        <div class="font-medium text-gray-800 group-hover:text-secondary">常规标签</div>
-                        <div class="text-xs text-gray-400">导出 WD14 打标结果</div>
+                        <div class="font-medium text-gray-800 group-hover:text-secondary">仅标签</div>
+                        <div class="text-xs text-gray-400">单行，标签之间用逗号分隔</div>
                     </div>
                 </button>
-                <button class="w-full flex items-center gap-3 p-4 rounded-lg border-2 border-amber-300 hover:border-amber-500 hover:bg-amber-50 transition-all text-left group" onclick="executeExport('nl')">
+                <button class="w-full flex items-center gap-3 p-4 rounded-lg border-2 border-amber-300 hover:border-amber-500 hover:bg-amber-50 transition-all text-left group" onclick="executeExport('combined')">
                     <div class="w-10 h-10 rounded-full bg-amber-100 flex items-center justify-center flex-shrink-0">
                         <i class="fa fa-pencil text-amber-600"></i>
                     </div>
                     <div>
                         <div class="font-medium text-gray-800 group-hover:text-amber-600">常规标签 + 自然语言描述</div>
-                        <div class="text-xs text-gray-400">导出 WD14 和 VLM 打标结果</div>
+                        <div class="text-xs text-gray-400">第一行标签，第二行描述，可重新导入</div>
                     </div>
                 </button>
             </div>
@@ -471,7 +498,7 @@
                     <input id="rename-name" type="text" class="flex-1 border border-blue-200 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:border-primary transition-colors" placeholder="输入名称（如 character）" oninput="debouncedPreviewRename()">
                     <span class="text-xs text-gray-400">-宽x高-编号</span>
                 </div>
-                <p class="text-xs text-gray-400">格式：<span class="font-mono text-gray-600">{名称}-{宽}x{高}-{编号}</span>，编号从 1 开始，按文件名自然排序。保留原图后缀（jpg/png/gif/webp 等），同名 .txt 标签联动重命名。</p>
+                <p class="text-xs text-gray-400">格式：<span class="font-mono text-gray-600">{名称}-{宽}x{高}-{编号}</span>，编号从 1 开始，按文件名自然排序。保留原图后缀（jpg/png/gif/webp 等），同名标注联动重命名。</p>
             </div>
             <!-- 预览表格 -->
             <div class="flex-grow overflow-y-auto min-h-0" id="rename-preview-body">
@@ -515,7 +542,7 @@
             <div class="text-sm text-gray-600 mb-2 truncate" id="progress-item"></div>
             <div id="progress-errors" class="hidden max-h-32 overflow-y-auto text-sm text-red-600 bg-red-50 rounded-lg p-3 mb-4 space-y-1"></div>
             <div class="flex justify-end">
-                <button id="progress-close-btn" class="hidden px-4 py-2 text-sm bg-primary hover:bg-primary/90 text-white rounded-lg transition-colors" onclick="closeProgressModal()">关闭</button>
+                <div id="job-actions"></div><button id="progress-close-btn" class="px-4 py-2 text-sm bg-primary hover:bg-primary/90 text-white rounded-lg transition-colors" onclick="closeProgressModal()">关闭</button>
             </div>
         </div>
     </div>
@@ -572,31 +599,9 @@
         </div>
     </div>
 
-    <!-- 自然语言描述编辑弹窗 -->
-    <div id="nl-modal" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center hidden" onclick="if(event.target===this)closeNlModal()">
-        <div class="bg-white rounded-xl shadow-xl w-[600px] max-h-[85vh] flex flex-col">
-            <div class="px-5 py-4 border-b border-gray-200 flex justify-between items-center">
-                <h3 class="text-base font-semibold text-gray-800">
-                    <i class="fa fa-file-text-o text-amber-500 mr-1.5"></i>自然语言描述（.nl.txt）
-                </h3>
-                <div class="flex items-center gap-3">
-                    <span id="nl-meta" class="text-xs text-gray-400"></span>
-                    <button class="text-gray-400 hover:text-gray-600 transition-colors" title="关闭自然语言描述" aria-label="关闭自然语言描述" onclick="closeNlModal()"><i class="fa fa-times"></i></button>
-                </div>
-            </div>
-            <div class="flex-grow min-h-0 p-5">
-                <textarea id="nl-textarea" rows="8"
-                    class="w-full h-full border border-amber-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-amber-400 resize-none transition-colors"
-                    placeholder="暂无自然语言描述，可点击「自动打标」→「VLM 自然语言描述」生成"></textarea>
-            </div>
-            <div class="flex justify-end gap-2 px-5 py-3 border-t border-gray-200 bg-gray-50">
-                <button class="px-4 py-2 text-sm text-gray-600 hover:bg-gray-100 rounded-lg transition-colors" onclick="closeNlModal()">取消</button>
-                <button id="btn-save-nl" class="px-4 py-2 text-sm bg-amber-500 hover:bg-amber-600 text-white rounded-lg transition-colors flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed" onclick="saveNlCaption()">
-                    <i class="fa fa-save"></i> 保存
-                </button>
-            </div>
-        </div>
-    </div>
+    <script src="/static/js/dataset.js"></script>
+    <script src="/static/js/annotation-editor.js"></script>
+    <script src="/static/js/tag-jobs.js"></script>
 
     <!-- 通知提示框 -->
     <div id="notification" class="fixed bottom-5 right-5 px-5 py-3 rounded-lg shadow-lg transform translate-y-20 opacity-0 transition-all duration-300 flex items-center z-50 text-sm"></div>
@@ -626,14 +631,15 @@
             const toUpload = allFiles.filter(f => {
                 const ext = f.name.split('.').pop().toLowerCase();
                 if (imageExts.includes(ext)) return true;
-                if (ext === 'txt') return imageBases.has(f.name.replace(/\.[^.]+$/, ''));
+                if (ext === 'txt') return imageBases.has(f.name.slice(0, -4)) ||
+                    (f.name.toLowerCase().endsWith('.nl.txt') && imageBases.has(f.name.slice(0, -7)));
                 return false;
             });
             if (toUpload.length === 0) { showNotification('未找到图片文件', 'warning'); return; }
             const dt = new DataTransfer();
             toUpload.forEach(f => dt.items.add(f));
             input.files = dt.files;
-            document.getElementById('upload-form').submit();
+            importFiles(input.form);
         }
 
         // === 统一确认弹窗（替代浏览器原生 confirm）===
@@ -677,12 +683,14 @@
                 message: '确定要删除 ' + name + ' 吗？',
                 danger: true,
                 okText: '删除',
-                onOk: function() {
-                    fetch('/delete/' + encodeURIComponent(name), {method: 'POST'})
+                onOk: async function() {
+                    await saveCaption();
+                    datasetFetch('/delete/' + encodeURIComponent(name), {method: 'POST'})
                         .then(r => r.json())
                         .then(data => {
                             if (!data.success) { showNotification('删除失败', 'error'); return; }
                             // name 为准从全量数组移除（过滤态下 index 是视图下标，不能直接用于 allImages）
+                            checkedImages.delete(name); updateSelection();
                             const ai = allImages.indexOf(name);
                             if (ai >= 0) allImages.splice(ai, 1);
                             if (filterActive) {
@@ -707,23 +715,7 @@
             });
         }
 
-        function rebuildFileList() {
-            const list = document.getElementById('file-list');
-            if (visibleImages.length === 0) {
-                list.innerHTML = '<div class="p-6 text-center text-gray-300 text-sm">'
-                    + (filterActive ? '没有匹配的图片' : '暂无图片') + '</div>';
-                return;
-            }
-            list.innerHTML = visibleImages.map((img, i) =>
-                '<div class="file-item relative flex items-center px-2 py-1.5 text-sm cursor-pointer border-l-2 border-transparent hover:bg-primary/5 transition-colors group"'
-                + ' data-image="' + escapeHtml(img) + '" data-index="' + i + '">'
-                // 删除按钮绝对定位不占布局空间（否则平时会留下透明占位空白），hover 行时出现
-                + '<button class="del-btn absolute left-2 top-1/2 -translate-y-1/2 z-10 w-5 h-5 flex items-center justify-center text-gray-500 hover:text-red-500 transition-colors rounded opacity-0 group-hover:opacity-100" data-name="' + escapeHtml(img) + '" data-index="' + i + '" title="删除" style="line-height:1">'
-                + '<i class="fa fa-times text-xs"></i></button>'
-                // 文件名起点贴左；hover 时右移 24px 为删除按钮让位（平滑过渡，不遮挡文字）
-                + '<span class="flex-1 min-w-0 pl-1 transition-[padding] duration-150 group-hover:pl-7 text-gray-600 group-hover:text-gray-800 whitespace-nowrap" title="' + escapeHtml(img) + '">' + escapeHtml(img) + '</span></div>'
-            ).join('');
-        }
+        function rebuildFileList() { renderFiles(); }
 
         // 文件列表事件委托：点击删除按钮 vs 点击文件项
         document.getElementById('file-list')?.addEventListener('click', function(e) {
@@ -740,42 +732,50 @@
 
         // === 按标签过滤 ===
         let filterSeq = 0;  // 过滤响应序列守卫，丢弃过期响应避免异步竞态
+        let exactTagFilter = false;
+        byId('file-filter-input')?.addEventListener('input', () => { exactTagFilter = false; });
 
         function updateImageCounter() {
             const el = document.getElementById('image-counter');
             el.textContent = (filterActive ? visibleImages.length + ' / ' + allImages.length + ' 张' : allImages.length + ' 张');
         }
 
-        function applyFilter() {
-            const input = document.getElementById('file-filter-input');
-            const keyword = input ? input.value.trim() : '';
-            filterActive = keyword.length > 0;
+        async function applyFilter() {
             const seq = ++filterSeq;
-            fetch('/filter_images', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({keyword: keyword})
-            })
-            .then(r => r.json())
-            .then(data => {
-                if (seq !== filterSeq) return;  // 过期响应
-                visibleImages = data.images || [];
-                document.getElementById('file-filter-reset').disabled = !filterActive;
-                updateImageCounter();
-                rebuildFileList();
-                // 定位：当前图仍在结果中则保持，否则跳到视图第一张；空视图禁用翻页
-                if (visibleImages.length === 0) {
-                    document.getElementById('btn-prev').disabled = true;
-                    document.getElementById('btn-next').disabled = true;
+            try {
+                await saveCaption();
+                if (!Object.keys(catalog).length) await refreshCatalog();
+                if (seq !== filterSeq) return;
+                const keyword = byId('file-filter-input').value.trim().toLowerCase();
+                const status = byId('status-filter').value;
+                filterActive = !!(keyword || status);
+                const query = keyword.replaceAll('_',' ');
+                const matchesTag = tag => {
+                    const value = tag.trim().toLowerCase().replaceAll('_', ' ');
+                    return exactTagFilter ? value === query : value.includes(query);
+                };
+                visibleImages = filterActive ? allImages.filter(name => matchStatus(catalog[name], status) && (!query || catalog[name]?.tags?.some(matchesTag))) : allImages;
+                byId('file-filter-reset').disabled = !filterActive;
+                byId('file-list').scrollTop = 0;
+                updateImageCounter(); rebuildFileList();
+                if (!visibleImages.length) {
+                    currentIndex = -1; byId('source-info').textContent='';
+                    loadSeq++; revision = currentImageName = savedTags = savedNlCaption = '';
+                    byId('preview-img').removeAttribute('src');
+                    byId('nl-textarea').value = ''; currentTags = []; renderTags();
+                    byId('reviewed').checked = savedReview = false; _updateNlMeta('');
+                    byId('nl-textarea').disabled = byId('reviewed').disabled = byId('tags-container').inert = true;
+                    setSaveState('没有匹配的图片');
+                    byId('btn-prev').disabled = byId('btn-next').disabled = true;
                     return;
                 }
-                const idx = visibleImages.indexOf(currentImageName);
-                navigateTo(idx >= 0 ? idx : 0);
-            })
-            .catch(() => { if (seq === filterSeq) showNotification('过滤失败', 'error'); });
+                navigateTo(Math.max(0, visibleImages.indexOf(currentImageName)));
+            } catch (error) { showNotification(error.message, 'error'); }
         }
 
         function resetFilter() {
+            exactTagFilter = false;
+            byId('status-filter').value = '';
             const input = document.getElementById('file-filter-input');
             if (input) input.value = '';
             applyFilter();
@@ -783,6 +783,7 @@
 
         // 统计弹窗点击标签 → 主页面过滤图片列表
         function filterImagesByTag(tag) {
+            exactTagFilter = true;
             closeTagStats();
             const input = document.getElementById('file-filter-input');
             if (input) input.value = tag;
@@ -792,53 +793,17 @@
 
         // === 导航 ===
         function isDirty() {
-            const current = currentTags.map(t => t.tag).filter(t => t.trim()).join(', ');
-            return (current !== savedTags && (current || savedTags));
+            const current = currentTags.map(t => t.tag.trim()).filter(Boolean).join(', ');
+            return current !== savedTags || !!byId('reviewed')?.checked !== savedReview;
         }
         function isNlDirty() {
-            const current = document.getElementById('nl-textarea').value.trim();
-            return current !== savedNlCaption && (current || savedNlCaption);
+            const current = byId('nl-textarea')?.value.trim() || '';
+            return current !== savedNlCaption.trim();
         }
 
-        function navigateTo(index) {
+        async function navigateTo(index) {
             if (index < 0 || index >= visibleImages.length) return;
-            const tagDirty = isDirty();
-            const nlDirty = isNlDirty();
-            if (tagDirty || nlDirty) {
-                // 构建提示消息
-                let msgParts = [];
-                if (tagDirty) msgParts.push('标签');
-                if (nlDirty) msgParts.push('自然语言描述');
-                document.getElementById('confirm-title').textContent = '未保存的修改';
-                document.getElementById('confirm-message').textContent =
-                    '当前' + msgParts.join('和') + '有未保存的修改，是否保存后再切换？';
-                const okBtn = document.getElementById('confirm-ok-btn');
-                const cancelBtn = document.getElementById('confirm-cancel-btn');
-                okBtn.textContent = '保存';
-                okBtn.className = 'px-4 py-2 text-sm text-white rounded-lg transition-colors bg-primary hover:bg-primary/90';
-                cancelBtn.textContent = '不保存';
-                const icon = document.getElementById('confirm-icon');
-                const iconWrap = document.getElementById('confirm-icon-wrap');
-                icon.className = 'fa fa-question-circle text-primary';
-                iconWrap.className = 'w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center flex-shrink-0';
-                _confirmOnOk = function() {
-                    // 依次保存标签和 NL 描述（均返回 Promise）
-                    const ps = [];
-                    if (tagDirty) ps.push(saveCaption());
-                    if (nlDirty) ps.push(saveNlCaption());
-                    Promise.all(ps).then(() => doNavigate(index)).catch(() => {});
-                };
-                // 不保存：直接导航（用户主动放弃修改）
-                _confirmOnCancel = function() {
-                    savedTags = currentTags.map(t => t.tag).filter(t => t.trim()).join(', ');
-                    savedNlCaption = document.getElementById('nl-textarea').value.trim();
-                    document.getElementById('confirm-modal').classList.add('hidden');
-                    _confirmOnOk = null; _confirmOnCancel = null;
-                    doNavigate(index);
-                };
-                document.getElementById('confirm-modal').classList.remove('hidden');
-                return;
-            }
+            try { await saveCaption(); } catch { return; }
             doNavigate(index);
         }
 
@@ -851,38 +816,24 @@
             focusedRowIndex = -1;
             const name = visibleImages[index];
             currentImageName = name;
+            localStorage.setItem(datasetKey("image"), name);
 
-            document.getElementById('preview-img').src = '/uploads/' + encodeURIComponent(name);
+            document.getElementById('preview-img').src = datasetUrl('/uploads/' + encodeURIComponent(name));
             fitPreviewImage();
 
-            document.querySelectorAll('.file-item').forEach((el, i) => {
-                const active = (i === index);
-                el.classList.toggle('bg-primary/5', active);
-                el.classList.toggle('border-l-primary', active);
-                el.classList.toggle('border-l-2', true);
-                el.querySelector('span').classList.toggle('text-primary', active);
-                el.querySelector('span').classList.toggle('font-medium', active);
-                el.querySelector('span').classList.toggle('text-gray-600', !active);
-            });
-            const activeItem = document.querySelector('.file-item[data-index="' + index + '"]');
-            if (activeItem) {
-                const fileList = document.getElementById('file-list');
-                const savedScrollLeft = fileList.scrollLeft;
-                activeItem.scrollIntoView({ block: 'nearest' });
-                fileList.scrollLeft = savedScrollLeft;
-            }
+            const list = byId('file-list');
+            if (index * 48 < list.scrollTop || (index + 1) * 48 > list.scrollTop + list.clientHeight) list.scrollTop = index * 48;
+            renderFiles();
 
             document.getElementById('btn-prev').disabled = (index === 0);
             document.getElementById('btn-next').disabled = (index === visibleImages.length - 1);
 
-            // 预加载前后图片和标签（按当前视图）
+            // 预加载相邻图片。
             if (index > 0) {
-                new Image().src = '/uploads/' + encodeURIComponent(visibleImages[index - 1]);
-                fetch('/get_caption/' + encodeURIComponent(visibleImages[index - 1]));
+                new Image().src = datasetUrl('/uploads/' + encodeURIComponent(visibleImages[index - 1]));
             }
             if (index < visibleImages.length - 1) {
-                new Image().src = '/uploads/' + encodeURIComponent(visibleImages[index + 1]);
-                fetch('/get_caption/' + encodeURIComponent(visibleImages[index + 1]));
+                new Image().src = datasetUrl('/uploads/' + encodeURIComponent(visibleImages[index + 1]));
             }
 
             loadCaption(name);
@@ -916,7 +867,7 @@
             if (area) area.style.cursor = previewScale > 1 ? 'grab' : 'default';
         }
 
-        document.getElementById('preview-img').addEventListener('load', fitPreviewImage);
+        document.getElementById('preview-img')?.addEventListener('load', fitPreviewImage);
 
         // 预览区滚轮缩放
         document.getElementById('preview-area')?.addEventListener('wheel', function(e) {
@@ -966,7 +917,7 @@
         });
         function navigateNext() { navigateTo(currentIndex + 1); }
         document.addEventListener('keydown', function(e) {
-            if (e.target.tagName === 'INPUT') return;
+            if (_isTextEntry(e.target) || _anyModalOpen() || e.isComposing) return;
             if (e.key === 'ArrowLeft') navigatePrev();
             if (e.key === 'ArrowRight') navigateNext();
         });
@@ -983,10 +934,11 @@
             let html = '';
             currentTags.forEach((item, i) => {
                 const focused = (i === focusedRowIndex);
-                html += '<div class="flex items-center border-b border-gray-100 hover:bg-gray-50/80 transition-colors group' + (focused ? ' row-focused' : '') + '" data-row="' + i + '">'
+                html += '<div class="flex items-center border-b border-gray-100 hover:bg-gray-50/80 transition-colors group' + (focused ? ' row-focused' : '') + '" draggable="true" data-row="' + i + '">'
                     + '<button class="w-7 flex-shrink-0 p-0 border-0 text-gray-400 hover:text-red-500 transition-colors text-center opacity-0 group-hover:opacity-100" onclick="removeTag(' + i + ')" title="删除"><i class="fa fa-times text-xs"></i></button>'
-                    + '<input class="flex-1 min-w-0 px-2 py-1.5 text-sm border-0 bg-transparent focus:outline-none focus:bg-blue-50/80 rounded-sm transition-colors" '
+                    + '<input list="tag-options" class="flex-1 min-w-0 px-2 py-1.5 text-sm border-0 bg-transparent focus:outline-none focus:bg-blue-50/80 rounded-sm transition-colors" '
                     + 'value="' + escapeHtml(item.tag) + '" oninput="currentTags[' + i + '].tag=this.value" onchange="onTagChanged(' + i + ')" onfocus="focusRow(' + i + ')">'
+                    + (Number.isFinite(item.score) ? '<small class="px-1 ' + (item.score < .5 ? 'bg-amber-100 text-amber-800' : 'text-gray-400') + '">' + Math.round(item.score * 100) + '%</small>' : '')
                     + '<div class="w-px self-stretch bg-gray-200"></div>'
                     // 翻译列留空时给一个**可点击**的占位，而不是留白：
                     // 主库未收录的标签（masterpiece 等 meta 类、非 Danbooru 标签）
@@ -1004,6 +956,12 @@
                     + '</div>';
             });
             container.innerHTML = html;
+            markUnknown();
+            const seen = new Set();
+            container.querySelectorAll('input').forEach(input=>{
+                const key = input.value.trim().toLowerCase();
+                input.classList.toggle('bg-amber-100', seen.has(key)); seen.add(key);
+            });
             // 重渲染后：若聚焦行存在，重新聚焦其输入框（保持键盘焦点，移动后不丢失选中态）
             if (focusedRowIndex >= 0 && focusedRowIndex < currentTags.length) {
                 const row = container.querySelector('[data-row="' + focusedRowIndex + '"]');
@@ -1031,6 +989,7 @@
         }
 
         function addTag() {
+            if (!revision) return;
             const insertAt = (focusedRowIndex >= 0 && focusedRowIndex < currentTags.length)
                 ? focusedRowIndex + 1 : currentTags.length;
             currentTags.splice(insertAt, 0, {tag: '', translation: ''});
@@ -1092,12 +1051,6 @@
             'export-modal': closeExportModal,
             'rename-modal': closeRename,
             'tag-detail-modal': closeTagDetail,
-            // nl-modal 是唯一的例外：它的 × /「取消」走 closeNlModal()，而那条路在
-            // 描述有未保存内容时会弹一个「保存/丢弃」的确认框 —— 那个框与 nl-modal 同为
-            // z-50 且 DOM 更靠前，会被 nl-modal 整块盖住（点 × 看起来毫无反应）。
-            // Esc 的口径是「关掉弹窗、保留编辑」，所以这里直接隐藏：文本仍在 textarea 里
-            //（重开可见），isNlDirty() 仍为真，切图/离开时照旧提示保存，不会静默丢内容。
-            'nl-modal': function() { document.getElementById('nl-modal').classList.add('hidden'); },
             'progress-modal': null
         };
         // 这个监听器必须在下面那个总键盘处理器**之前**注册：顺序反了的话，
@@ -1119,7 +1072,7 @@
                 return;
             }
             // 弹窗打开时不接管按键（Esc 由上面的全局处理器按遮罩层关闭）
-            if (_anyModalOpen()) return;
+            if (_anyModalOpen() || e.isComposing) return;
             // 带修饰键的组合留给浏览器（Ctrl+S 之类不抢）
             if (e.ctrlKey || e.metaKey || e.altKey) return;
 
@@ -1193,16 +1146,12 @@
         // 改成 Map<行号, seq>：只丢弃**同一行**的过期响应。
         const _tagChangeSeq = new Map();
         function onTagChanged(index) {
+            if (!currentTags[index]) return;
             const tag = currentTags[index].tag.trim().toLowerCase();
             if (!tag) { currentTags[index].translation = ''; _setTranslationCell(index, ''); return; }
             const seq = (_tagChangeSeq.get(index) || 0) + 1;
             _tagChangeSeq.set(index, seq);
-            fetch('/lookup_cache', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({tags: [tag]})
-            })
-            .then(r => r.json())
+            lookupTranslations([tag])
             .then(data => {
                 if (_tagChangeSeq.get(index) !== seq) return;  // 同一行又改了，丢弃本次
                 if (index >= currentTags.length) return;       // 行已被删除
@@ -1211,6 +1160,7 @@
                 const tr = (data.translations && data.translations[0]) || '';
                 currentTags[index].translation = tr;
                 _setTranslationCell(index, tr);
+                markUnknown();
             });
         }
 
@@ -1255,15 +1205,11 @@
             const seq = ++_refillSeq;
             const keyOf = t => (t || '').trim().toLowerCase();
             const sent = query.map(keyOf);
-            fetch('/lookup_cache', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({tags: query})
-            })
-            .then(r => r.json())
+            lookupTranslations(query)
             .then(data => {
                 if (seq !== _refillSeq) return;       // 有更新的一次补齐在途
                 if (currentTags !== tagsRef) return;  // 期间切了图
+                markUnknown();
                 const translations = data.translations || [];
                 indexes.forEach((index, k) => {
                     const tr = translations[k] || '';
@@ -1303,7 +1249,7 @@
             document.getElementById('td-not-collected').classList.add('hidden');  // 清掉上一个标签的残留
             document.getElementById('tag-detail-modal').classList.remove('hidden');
 
-            fetch('/tag_detail/' + encodeURIComponent(tag))
+            datasetFetch('/tag_detail/' + encodeURIComponent(tag))
                 .then(r => r.json())
                 .then(data => {
                     if (seq !== _detailSeq) return;  // 过期响应（用户已打开其他标签详情），丢弃
@@ -1529,7 +1475,7 @@
             document.getElementById('td-translate-row').classList.add('hidden');
             document.getElementById('tag-detail-modal').classList.remove('hidden');
 
-            fetch('/tag_detail/' + encodeURIComponent(tag))
+            datasetFetch('/tag_detail/' + encodeURIComponent(tag))
                 .then(r => r.json())
                 .then(data => {
                     if (seq !== _detailSeq) return;
@@ -1641,7 +1587,7 @@
 
             // 深度翻译（与 Danbooru 查询页的「深度翻译」同一路由）：
             // 后端按标签自身数据判层级，翻译中文名 + 中文 wiki 并写回主库
-            fetch('/translate_single_tag', {
+            datasetFetch('/translate_single_tag', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({tag: _detailState.tag})
@@ -1672,80 +1618,39 @@
         let loadSeq = 0;
         function loadCaption(imageName) {
             const seq = ++loadSeq;
+            revision = ''; savedReview = byId('reviewed').checked = false;
+            byId('nl-textarea').disabled = byId('reviewed').disabled = true; byId('tags-container').inert = true;
+            setSaveState('加载中…'); byId('source-info').textContent = '';
+            document.getElementById('btn-nl').disabled = true;
+            document.getElementById('nl-textarea').value = savedNlCaption = '';
             currentTags = [];
             focusedRowIndex = -1; // 切换图片重置选中行
             // 清掉上一张图各行的翻译序列（键是行号，跨图复用会误判「同一行」）
             _tagChangeSeq.clear();
             renderTags();
-            fetch('/get_caption/' + encodeURIComponent(imageName))
+            datasetFetch('/get_caption/' + encodeURIComponent(imageName))
                 .then(r => r.json())
                 .then(data => {
                     if (seq !== loadSeq) return; // 过期响应，丢弃
-                    const text = (data.caption || '').trim();
-                    if (text) {
-                        currentTags = text.split(',').map(t => ({tag: t.trim(), translation: ''}));
-                        savedTags = text;
-                        const translations = data.translations || [];
-                        let ti = 0;
-                        currentTags.forEach((t, i) => {
-                            if (t.tag && ti < translations.length) {
-                                if (translations[ti]) t.translation = translations[ti];
-                                ti++;
-                            }
-                        });
-                        renderTags();
-                    } else {
-                        savedTags = '';
-                        renderTags();
-                    }
-
-                    // 处理自然语言描述（按钮常显，无描述时 disabled 置灰不可点）
-                    const nlText = (data.nl_caption || '').trim();
-                    savedNlCaption = nlText;
-                    const nlTextarea = document.getElementById('nl-textarea');
-                    const nlBtn = document.getElementById('btn-nl');
-                    nlTextarea.value = nlText;
-                    nlBtn.disabled = !nlText;
-                    _updateNlMeta(nlText, name);
+                    if (data.error) { setSaveState('标注异常'); showNotification(data.error, 'error'); return; }
+                    revision = data.revision; savedReview = byId('reviewed').checked = !!data.metadata?.reviewed;
+                    byId('nl-textarea').disabled = byId('reviewed').disabled = false; byId('tags-container').inert = false;
+                    setSaveState('已加载');
+                    noteTranslations(data.tags,data);
+                    const meta = data.metadata || {};
+                    const sources = {manual:'手动',wd14:'WD14',vlm:'VLM'};
+                    byId('source-info').textContent = '标签 ' + (sources[meta.tag_source] || '导入或未填写') + ' · 描述 ' + (sources[meta.description_source] || '导入或未填写');
+                    currentTags = data.tags.map((tag, index) => ({tag, score:meta.scores?.[tag], translation: data.translations[index] || ''}));
+                    savedTags = data.tags.map(t => t.trim()).filter(Boolean).join(', ');
+                    renderTags();
+                    savedNlCaption = data.description;
+                    document.getElementById('nl-textarea').value = savedNlCaption;
+                    document.getElementById('btn-nl').disabled = false;
+                    _updateNlMeta(savedNlCaption, imageName);
                 })
                 .catch(() => { if (seq === loadSeq) showNotification('加载标签文件失败', 'error'); });
         }
 
-        // === 自然语言描述弹窗 ===
-        function openNlModal() {
-            _updateNlMeta(document.getElementById('nl-textarea').value.trim());
-            document.getElementById('nl-modal').classList.remove('hidden');
-        }
-        function closeNlModal() {
-            // 如果 NL 有未保存修改，提示保存
-            if (isNlDirty()) {
-                showConfirm({
-                    title: '未保存的修改',
-                    message: '自然语言描述有未保存的修改，是否保存？',
-                    okText: '保存',
-                    cancelText: '丢弃',
-                    onOk: function() { saveNlCaption().then(function() {
-                        document.getElementById('nl-modal').classList.add('hidden');
-                    }).catch(function(){}); },
-                    onCancel: function() {
-                        document.getElementById('nl-textarea').value = savedNlCaption;
-                        document.getElementById('nl-modal').classList.add('hidden');
-                    }
-                });
-                return;
-            }
-            document.getElementById('nl-modal').classList.add('hidden');
-        }
-        // 保存后更新 NL 按钮可用状态（有内容可编辑，无内容置灰）
-        function _updateNlBar() {
-            const nlText = document.getElementById('nl-textarea').value.trim();
-            document.getElementById('btn-nl').disabled = !nlText;
-        }
-
-        // 弹窗标题右侧的元信息：文件名字 + 字数。
-        // 目的不是装饰——没有 .nl.txt 时按钮是置灰的，用户点不进来也看不到任何解释；
-        // 有了这行，从别处（如 /auto_caption_vlm 跑完后的提示）回到这张图时，
-        // 能确认「当前看的是哪张图、描述是不是真的空的」。
         function _updateNlMeta(nlText, imageName) {
             const el = document.getElementById('nl-meta');
             if (!el) return;
@@ -1756,46 +1661,6 @@
                 : (len ? len + ' 字符' : '');
         }
 
-        // === 保存自然语言描述 ===
-        function saveNlCaption() {
-            const textarea = document.getElementById('nl-textarea');
-            const btn = document.getElementById('btn-save-nl');
-            const content = textarea.value.trim();
-            // 变量名是 currentImageName（见文件上方 let 声明）。原先写成 currentImgName，
-            // 该标识符从未声明 → 每次保存自然语言描述都直接 ReferenceError，
-            // 请求根本发不出去，用户只看到「保存请求失败」。
-            if (!currentImageName) { showNotification('没有选中图片', 'warning'); return Promise.reject(); }
-
-            btn.disabled = true;
-            btn.innerHTML = '<i class="fa fa-spinner fa-spin"></i> 保存中...';
-
-            return fetch('/save_nl_caption/' + encodeURIComponent(currentImageName), {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({content: content})
-            })
-                .then(r => r.json())
-                .then(data => {
-                    btn.disabled = false;
-                    btn.innerHTML = '<i class="fa fa-save"></i> 保存';
-                    if (data.success) {
-                        savedNlCaption = content;
-                        _updateNlBar();
-                        _updateNlMeta(content);
-                        showNotification('自然语言描述已保存', 'success');
-                        return data;
-                    } else {
-                        showNotification('保存失败：' + (data.error || '未知错误'), 'error');
-                        throw new Error(data.error || '保存失败');
-                    }
-                })
-                .catch(err => {
-                    btn.disabled = false;
-                    btn.innerHTML = '<i class="fa fa-save"></i> 保存';
-                    if (err.message !== '保存失败') showNotification('保存请求失败', 'error');
-                    throw err;
-                });
-        }
 
         // === 标签上下移动 ===
         // 工具栏按钮：对当前聚焦行操作（无聚焦则提示）
@@ -1814,56 +1679,10 @@
             renderTags();
         }
 
-        // === 保存 ===
-        // 返回的 Promise：保存成功 resolve(content)，失败 reject(Error)。
-        // 失败包括网络异常、HTTP 错误、或后端返回 success=false。
-        // 这样调用方（如 navigateTo 的"保存后切换"）能正确判断是否继续导航，避免保存失败时丢失修改。
-        function saveCaption() {
-            const btn = document.getElementById('btn-save');
-            btn.disabled = true; btn.innerHTML = '<i class="fa fa-spinner fa-spin mr-1"></i> 保存中...';
-
-            // 在异步开始前捕获快照，防止保存过程中用户切换图片
-            const saveIndex = currentIndex;
-            const saveFilename = visibleImages[saveIndex];
-            const savedCurrentTags = currentTags;
-
-            const tags = savedCurrentTags.map(t => t.tag.trim()).filter(t => t);
-            const seen = new Set();
-            const content = tags.filter(t => { const k = t.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }).map(t => t.toLowerCase()).join(', ');
-
-            return fetch('/save_caption/' + encodeURIComponent(saveFilename), {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({content: content})
-                })
-                .then(r => r.json())
-                .then(data => {
-                    if (data.success) {
-                        // 仅当用户仍停留在发起保存的那张图时才更新 savedTags。
-                        // 若已导航离开，该图的保存仍会落盘（正确），但不干扰当前查看的新图。
-                        if (currentIndex === saveIndex) {
-                            savedTags = content;
-                            // 保存成功后补齐翻译列：库里有翻译但页面上空白的行（多为保存前后才写入的翻译）
-                            refillTranslations(savedCurrentTags);
-                        }
-                        showNotification('保存成功', 'success');
-                        return content;  // resolve 成功
-                    }
-                    showNotification('保存失败', 'error');
-                    throw new Error('保存失败');  // reject，阻止后续导航
-                })
-                .catch(err => {
-                    // 已 throw 的"保存失败"不再重复通知（上面已 showNotification）
-                    if (!(err instanceof Error && err.message === '保存失败')) {
-                        showNotification('保存失败', 'error');
-                    }
-                    throw err;  // 继续向上抛出，让调用方的 .then 不触发
-                })
-                .finally(() => { btn.disabled = false; btn.innerHTML = '<i class="fa fa-save mr-1"></i> 保存当前标签'; });
-        }
 
         // === 自动打标弹窗 ===
         function openAutoTagModal() {
+            byId('job-scope').textContent = '处理范围 ' + scopeNames().length + ' 张图片';
             document.getElementById('auto-tag-modal').classList.remove('hidden');
         }
         function closeAutoTagModal() {
@@ -1873,37 +1692,6 @@
             if (e.target === this) closeAutoTagModal();
         });
 
-        function executeAutoTag(method) {
-            closeAutoTagModal();
-            const btn = document.getElementById('btn-auto-tag');
-            btn.disabled = true;
-            if (method === 'caption') {
-                btn.innerHTML = '<i class="fa fa-spinner fa-spin mr-2"></i> <span>生成描述中...</span>';
-                executeWithProgress('/auto_caption_vlm', {}, 'VLM 自然语言描述打标',
-                    '正在为无 .nl.txt 的图片生成自然语言描述...',
-                    function(data) {
-                        btn.disabled = false; btn.innerHTML = '<i class="fa fa-magic mr-2"></i> <span>自动打标</span>';
-                    },
-                    function(data) {
-                        return '描述生成完成：新增 ' + data.tagged + ' 张，跳过 ' + data.skipped + ' 张'
-                            + (data.errors ? '，失败 ' + data.errors + ' 张' : '');
-                    }
-                );
-            } else {
-                btn.innerHTML = '<i class="fa fa-spinner fa-spin mr-2"></i> <span>打标中...</span>';
-                executeWithProgress('/auto_tag_wd14', {}, 'WD14 本地打标',
-                    '正在为无标签图片自动生成标签...',
-                    function(data) {
-                        btn.disabled = false; btn.innerHTML = '<i class="fa fa-magic mr-2"></i> <span>自动打标</span>';
-                    },
-                    function(data) {
-                        return '打标完成：新增 ' + data.tagged + ' 张，跳过 ' + data.skipped + ' 张'
-                            + (data.errors ? '，失败 ' + data.errors + ' 张' : '');
-                    }
-                );
-            }
-        }
-
         // === 添加触发词 ===
         function prependTags() {
             document.getElementById('prepend-modal').classList.remove('hidden');
@@ -1912,16 +1700,17 @@
         function closePrepend() {
             document.getElementById('prepend-modal').classList.add('hidden');
         }
-        function executePrepend() {
+        async function executePrepend() {
+            await saveCaption();
             const input = document.getElementById('prepend-input').value.trim();
             if (!input) { showNotification('请输入触发词', 'warning'); return; }
             const pos = document.querySelector('input[name="prepend-pos"]:checked').value;
             const btn = document.getElementById('prepend-execute-btn');
             btn.disabled = true; btn.textContent = '处理中...';
-            fetch('/prepend_tags', {
+            datasetFetch('/prepend_tags', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({triggers: input, position: pos})
+                body: JSON.stringify({images:scopeNames(), triggers: input, position: pos})
             })
             .then(r => r.json())
             .then(data => {
@@ -1931,9 +1720,10 @@
                 let msg = '已为 ' + data.updated + ' 个文件添加触发词';
                 if (data.skipped) msg += '，' + data.skipped + ' 个已含该触发词（跳过）';
                 if (data.errors) msg += '，' + data.errors + ' 个失败';
+                if (data.failures?.length) alert(data.failures.map(f=>f.item+' '+f.error).join('\n'));
                 showNotification(msg, data.errors ? 'warning' : 'success');
                 closePrepend();
-                setTimeout(refreshCurrentImage, 1000);
+                refreshCurrentImage();
             })
             .catch(() => showNotification('添加触发词失败', 'error'))
             .finally(() => { btn.disabled = false; btn.textContent = '确定'; });
@@ -1946,35 +1736,8 @@
         let _renamePreviewSeq = 0;  // 预览请求序列守卫，丢弃过期响应
         let debouncedPreviewRename = debounce(previewRename, 250);
 
-        function openRenameModal() {
-            const tagDirty = isDirty();
-            const nlDirty = isNlDirty();
-            // 未保存提示，避免重命名落盘与编辑态冲突
-            if (tagDirty || nlDirty) {
-                const msgParts = [];
-                if (tagDirty) msgParts.push('标签');
-                if (nlDirty) msgParts.push('自然语言描述');
-                // 注意：批量重命名只联动 .txt，不联动 .nl.txt，但此处提示仍包含未保存的 NL 描述
-                showConfirm({
-                    title: '未保存的修改',
-                    message: '当前' + msgParts.join('和') + '有未保存的修改，重命名前建议先保存。是否保存后继续？',
-                    danger: false,
-                    okText: '保存',
-                    cancelText: '不保存',
-                    onOk: function() {
-                        const ps = [];
-                        if (tagDirty) ps.push(saveCaption());
-                        if (nlDirty) ps.push(saveNlCaption());
-                        Promise.all(ps).then(openRenameModalImpl).catch(function(){});
-                    },
-                    onCancel: openRenameModalImpl
-                });
-                return;
-            }
-            openRenameModalImpl();
-        }
-
-        function openRenameModalImpl() {
+        async function openRenameModal() {
+            try { await saveCaption(); } catch { return; }
             document.getElementById('rename-modal').classList.remove('hidden');
             document.getElementById('rename-name').value = '';
             document.getElementById('rename-info').textContent = '';
@@ -1999,37 +1762,16 @@
         document.getElementById('export-modal')?.addEventListener('click', function(e) {
             if (e.target === this) closeExportModal();
         });
-        function executeExport(txtExt) {
+        async function executeExport(txtExt) {
+            await saveCaption();
             closeExportModal();
-            const btn = document.querySelector('button[onclick*="export"]');
+            const btn = document.querySelector('button[onclick*="openExportModal"]');
             if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa fa-spinner fa-spin mr-1.5"></i> 导出中...'; }
-            fetch('/export_zip', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({txt_ext: txtExt})
-            })
-            .then(function(response) {
-                if (!response.ok) return response.json().then(function(d) { throw new Error(d.error || '导出失败'); });
-                var filename = 'tags_export_' + txtExt + '.zip';
-                var disposition = response.headers.get('Content-Disposition') || '';
-                var match = disposition.match(/filename="?(.+?)"?$/);
-                if (match) filename = match[1];
-                return response.blob().then(function(blob) {
-                    var url = URL.createObjectURL(blob);
-                    var a = document.createElement('a');
-                    a.href = url; a.download = filename;
-                    document.body.appendChild(a); a.click();
-                    document.body.removeChild(a);
-                    URL.revokeObjectURL(url);
-                    showNotification('导出成功：' + filename, 'success');
-                });
-            })
-            .catch(function(err) {
-                showNotification(err.message || '导出失败', 'error');
-            })
-            .finally(function() {
-                if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fa fa-download mr-1.5"></i> 导出 ZIP'; }
-            });
+            try {
+                const result = await datasetJson('/export_zip', {images:scopeNames(), format:txtExt, prepare:true});
+                location.assign(result.download);
+            } catch (error) { showNotification(error.message, 'error'); }
+            finally { if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fa fa-download mr-1.5"></i> 导出 ZIP'; } }
         }
 
         // 预览：向后端发 preview=true 请求，渲染新旧名对照表
@@ -2051,10 +1793,10 @@
             execBtn.disabled = true;
             tbody.innerHTML = '<tr><td colspan="5" class="text-center text-gray-400 py-8"><i class="fa fa-spinner fa-spin mr-1"></i>加载中...</td></tr>';
 
-            fetch('/rename_files', {
+            datasetFetch('/rename_files', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({name: name, preview: true})
+                body: JSON.stringify({images:scopeNames(), name: name, preview: true})
             })
             .then(r => r.json())
             .then(data => {
@@ -2096,15 +1838,15 @@
 
             showConfirm({
                 title: '批量重命名',
-                message: '将重命名全部图片及其标签文件为「' + name + '-{宽}x{高}-{编号}」，该操作不可撤销，是否继续？',
+                message: '将重命名范围内的 ' + scopeNames().length + ' 张图片及其标注为「' + name + '-{宽}x{高}-{编号}」，是否继续？',
                 danger: true,
                 okText: '执行',
                 onOk: function() {
                     btn.disabled = true; btn.textContent = '重命名中...';
-                    fetch('/rename_files', {
+                    datasetFetch('/rename_files', {
                         method: 'POST',
                         headers: {'Content-Type': 'application/json'},
-                        body: JSON.stringify({name: name, preview: false})
+                        body: JSON.stringify({images:scopeNames(), name: name, preview: false})
                     })
                     .then(r => r.json())
                     .then(data => {
@@ -2134,184 +1876,22 @@
 
         // === 防止刷新/关闭丢失未保存标签 ===
         window.addEventListener('beforeunload', function(e) {
-            if (isDirty() || isNlDirty()) {
+            if (pendingSave || isDirty() || isNlDirty()) {
                 e.preventDefault();
                 e.returnValue = '';
             }
         });
 
-        // === SSE 进度流式消费 ===
-        function executeWithProgress(url, body, title, subtitle, onComplete, summaryFn) {
-            const modal = document.getElementById('progress-modal');
-            const bar = document.getElementById('progress-bar');
-            const count = document.getElementById('progress-count');
-            const pct = document.getElementById('progress-percent');
-            const itemEl = document.getElementById('progress-item');
-            const errBox = document.getElementById('progress-errors');
-            const closeBtn = document.getElementById('progress-close-btn');
-
-            // 重置（不立即显示，等确认是 SSE 流后才打开）
-            function openModal() {
-                document.getElementById('progress-title').textContent = title;
-                document.getElementById('progress-subtitle').textContent = subtitle;
-                bar.style.width = '0%';
-                bar.classList.remove('bg-red-500'); bar.classList.add('bg-primary');
-                count.textContent = '0 / 0';
-                pct.textContent = '0%';
-                itemEl.textContent = '';
-                errBox.innerHTML = ''; errBox.classList.add('hidden');
-                closeBtn.classList.add('hidden');
-                modal.classList.remove('hidden');
-            }
-
-            fetch(url, {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify(body)
-            }).then(function(response) {
-                var contentType = response.headers.get('Content-Type') || '';
-                // 非 SSE 响应（前置校验返回的 JSON）— 不弹窗，直接通知
-                if (contentType.includes('application/json')) {
-                    return response.json().then(function(data) {
-                        if (data.error) {
-                            showNotification(data.error, 'error');
-                        } else if (data.message) {
-                            showNotification(data.message, 'info');
-                        }
-                        if (onComplete) onComplete({tagged: 0, skipped: 0, errors: 0, translated: 0, files: 0, _noReload: true});
-                        return null;
-                    });
-                }
-                if (!response.ok) {
-                    return response.text().then(function(text) {
-                        var msg = '请求失败';
-                        try { msg = JSON.parse(text).error || msg; } catch(e) {}
-                        throw new Error(msg);
-                    });
-                }
-
-                // SSE 流式消费 — 确认是流式响应，打开弹窗
-                openModal();
-                var reader = response.body.getReader();
-                var decoder = new TextDecoder();
-                var buffer = '';
-                var currentEventType = '';
-                var streamFinished = false;  // 是否收到 complete/fatal 正常收尾事件
-
-                function processLines() {
-                    var lines = buffer.split('\n');
-                    buffer = lines.pop() || '';
-                    for (var i = 0; i < lines.length; i++) {
-                        var line = lines[i];
-                        if (line.startsWith('event: ')) {
-                            currentEventType = line.slice(7).trim();
-                        } else if (line.startsWith('data: ')) {
-                            try {
-                                var data = JSON.parse(line.slice(6));
-                            } catch(e) { currentEventType = ''; continue; }
-                            if (currentEventType === 'progress') {
-                                var totalNum = (typeof data.total === 'number' && data.total > 0) ? data.total : null;
-                                if (totalNum) {
-                                    var percent = Math.round((data.current / totalNum) * 100);
-                                    bar.style.width = percent + '%';
-                                    count.textContent = data.current + ' / ' + data.total;
-                                    pct.textContent = percent + '%';
-                                } else {
-                                    // 总数未知（'?'）：仅显示当前进度，不计算百分比避免 NaN
-                                    count.textContent = data.current || '';
-                                    pct.textContent = '';
-                                }
-                                itemEl.textContent = data.item || '';
-                            } else if (currentEventType === 'error') {
-                                errBox.classList.remove('hidden');
-                                var div = document.createElement('div');
-                                div.textContent = (data.item ? data.item + ': ' : '') + data.error;
-                                errBox.appendChild(div);
-                                errBox.scrollTop = errBox.scrollHeight;
-                                // 单项错误：仅累积显示，不中断流（后端会继续处理后续项），
-                                // 进度条保持前进，直到 complete/fatal 才收尾
-                            } else if (currentEventType === 'complete') {
-                                streamFinished = true;
-                                bar.style.width = '100%';
-                                pct.textContent = '100%';
-                                itemEl.textContent = '';
-                                if (summaryFn) {
-                                    document.getElementById('progress-subtitle').textContent = summaryFn(data);
-                                }
-                                closeBtn.classList.remove('hidden');
-                                if (onComplete) onComplete(data);
-                            } else if (currentEventType === 'fatal') {
-                                streamFinished = true;
-                                // 不把条拉满（口径与 prompt_tool.html 的 fatal 分支一致）：
-                                // 满格配着「5 / 6 · 83%」是在同时说「全跑完了」和「停在第 5 步」
-                                // 两件事。停在失败处变红，条与文字一致，一眼看出挂在哪一步；
-                                // 红色本身就表示已结束。
-                                bar.classList.remove('bg-primary'); bar.classList.add('bg-red-500');
-                                itemEl.textContent = data.error;
-                                document.getElementById('progress-subtitle').textContent = '失败';
-                                closeBtn.classList.remove('hidden');
-                                if (onComplete) onComplete({tagged: 0, skipped: 0, errors: 1, translated: 0, files: 0, _error: true});
-                            }
-                            currentEventType = '';
-                        }
-                    }
-                }
-
-                // 流提前结束兜底：done 但未收到 complete/fatal（后端崩溃/代理超时）
-                function finishStream() {
-                    if (streamFinished) return;  // 已正常收尾
-                    bar.style.width = '100%';
-                    bar.classList.remove('bg-primary'); bar.classList.add('bg-red-500');
-                    errBox.classList.remove('hidden');
-                    var div = document.createElement('div');
-                    div.textContent = '连接异常中断：未收到完成信号';
-                    errBox.appendChild(div);
-                    document.getElementById('progress-subtitle').textContent = '处理中断，请重试';
-                    closeBtn.classList.remove('hidden');
-                    if (onComplete) onComplete({tagged: 0, skipped: 0, errors: 1, translated: 0, files: 0, _error: true});
-                }
-
-                function read() {
-                    reader.read().then(function(result) {
-                        if (result.done) {
-                            // 流结束，flush 残留数据
-                            if (buffer.trim()) {
-                                buffer += '\n';
-                                processLines();
-                            }
-                            finishStream();  // 兜底：未收到 complete/fatal 时提示中断
-                            return;
-                        }
-                        buffer += decoder.decode(result.value, {stream: true});
-                        processLines();
-                        read();
-                    }).catch(function(err) {
-                        // 读取异常（网络中断/代理断开）：提示错误，恢复可关闭
-                        bar.style.width = '100%';
-                        bar.classList.remove('bg-primary'); bar.classList.add('bg-red-500');
-                        errBox.classList.remove('hidden');
-                        var div = document.createElement('div');
-                        div.textContent = '读取流失败：' + (err && err.message ? err.message : '网络中断');
-                        errBox.appendChild(div);
-                        document.getElementById('progress-subtitle').textContent = '连接异常，已停止';
-                        closeBtn.classList.remove('hidden');
-                        if (onComplete) onComplete({tagged: 0, skipped: 0, errors: 1, translated: 0, files: 0, _error: true});
-                    });
-                }
-                read();
-                return null;
-            }).catch(function(err) {
-                showNotification(err.message || '请求失败', 'error');
-                if (onComplete) onComplete({tagged: 0, skipped: 0, errors: 0, translated: 0, files: 0, _error: true});
-            });
-        }
-
-        function refreshCurrentImage() {
+        // === 刷新标注 ===
+        async function refreshCurrentImage() {
+            try { await refreshCatalog(); } catch (error) { showNotification(error.message,'error'); }
+            if (filterActive && !pendingSave && !isDirty() && !isNlDirty()) return applyFilter();
+            if (pendingSave || isDirty() || isNlDirty()) return;
             // 局部刷新当前图（标签 + 预览），替代整页 reload，保留滚动位置与编辑焦点
             if (currentIndex >= 0 && visibleImages[currentIndex]) {
                 var name = visibleImages[currentIndex];
                 currentTags = []; savedTags = ''; savedNlCaption = '';  // 同步清空，避免 loadCaption 异步返回前 isDirty 误报
-                document.getElementById('preview-img').src = '/uploads/' + encodeURIComponent(name) + '?t=' + Date.now();
+                document.getElementById('preview-img').src = datasetUrl('/uploads/' + encodeURIComponent(name) + '?t=' + Date.now());
                 loadCaption(name);
             }
         }
@@ -2380,6 +1960,7 @@
         // 统一的离开当前页导航（替代 a 标签直接跳转）。
         // 未保存时弹自定义确认窗（保存/不保存/取消），已保存则直接跳转。
         function navigateAway(url) {
+            url = datasetUrl(url);
             const tagDirty = isDirty();
             const nlDirty = isNlDirty();
             if (!tagDirty && !nlDirty) {
@@ -2429,14 +2010,14 @@
             const target = (currentIndex >= 0 && visibleImages[currentIndex])
                 ? '/img_editor#' + encodeURIComponent(visibleImages[currentIndex])
                 : '/img_editor';
-            navigateAway(target);
+            navigateAway(datasetUrl(target));
             return false;  // 阻止 a 标签默认跳转（由 navigateAway 处理）
         }
 
         // 重新拉取 /tag_stats 并经 filterTagStats 重新渲染当前分页视图。
         // 用于：弹窗首次打开、查找替换成功后（磁盘标签已变，需刷新弹窗内统计）。
         function reloadTagStats() {
-            return fetch('/tag_stats')
+            return datasetFetch('/tag_stats')
             .then(r => r.json())
             .then(data => {
                 allTagStats = data.stats || [];
@@ -2567,20 +2148,21 @@
             const run = () => {
                 const btn = document.getElementById('ts-replace-btn');
                 btn.disabled = true; btn.textContent = '替换中...';
-                const saveP = isDirty() ? saveCaption() : Promise.resolve();
+                const saveP = saveCaption();
                 return saveP
-                    .then(() => fetch('/find_replace', {
+                    .then(() => datasetFetch('/find_replace', {
                         method: 'POST',
                         headers: {'Content-Type': 'application/json'},
-                        body: JSON.stringify({find: replaceFind, replace: replaceTo})
+                        body: JSON.stringify({images:scopeNames(), find: replaceFind, replace: replaceTo})
                     }))
                     .then(r => r.json())
                     .then(data => {
                         if (data.error) { showNotification(data.error, 'error'); return; }
                         let msg = '替换完成：' + data.replaced + ' 处，涉及 ' + data.updated_files + ' 个文件';
-                        if (data.errors) msg += '；' + data.errors + ' 个文件失败（详见服务端日志）';
+                        if (data.errors) msg += '，' + data.errors + ' 个文件失败';
+                        if (data.failures?.length) alert(data.failures.map(f=>f.item+' '+f.error).join('\n'));
                         showNotification(msg, data.errors ? 'warning' : 'success');
-                        setTimeout(refreshCurrentImage, 1000);
+                        refreshCurrentImage();
                         // 磁盘标签已变更：刷新弹窗统计表（旧 allTagStats 已失效），并清空查找框
                         // （被替换的标签已不存在，保留旧查找词会让用户误以为还能再替换）
                         document.getElementById('ts-replace-find').value = '';
@@ -2588,7 +2170,7 @@
                         document.getElementById('ts-replace-btn').disabled = true;
                         reloadTagStats().catch(() => showNotification('统计刷新失败，请重开弹窗', 'warning'));
                         // 若主页面处于过滤状态，替换可能改变命中集 → 重新过滤保持视图一致
-                        if (filterActive) applyFilter();
+
                     })
                     .catch(() => showNotification('替换失败', 'error'))
                     .finally(() => { btn.textContent = '替换匹配项'; updateReplaceBtnState(); });
@@ -2609,34 +2191,24 @@
 
         // === 清空文件（弹窗选择模式） ===
         function openClearModal() {
+            byId('clear-scope').textContent = '本次范围 ' + scopeNames().length + ' 张图片';
             document.getElementById('clear-modal').classList.remove('hidden');
         }
         function closeClearModal() {
             document.getElementById('clear-modal').classList.add('hidden');
         }
         // mode: 'all' | 'nl' | 'tags'，执行后刷新页面
-        function executeClear(mode) {
-            // 先同步脏状态，避免刷新时触发未保存提示。
-            // savedNlCaption 必须一起同步：beforeunload 查的是 isDirty() || isNlDirty() 两者，
-            // 只同步标签的话，描述有未保存内容时清空成功 → location.reload() 立刻触发
-            // 「更改可能不会保存」的原生框（清空都成功了还问要不要保存）。
-            savedTags = currentTags.map(t => t.tag).filter(t => t.trim()).join(', ');
-            savedNlCaption = (document.getElementById('nl-textarea').value || '').trim();
-            fetch('/clear_all', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({mode: mode})
-            })
-            .then(r => r.json())
-            .then(data => {
-                closeClearModal();
-                if (data.error) { showNotification('清空失败: ' + data.error, 'error'); return; }
+        async function executeClear(mode) {
+            try {
+                await saveCaption();
+                const result = await datasetJson('/clear_all', {mode, images:scopeNames()});
+                if (result.failures?.length) alert('以下标注处理失败\n' + result.failures.map(f=>f.item+' '+f.error).join('\n'));
                 location.reload();
-            })
-            .catch(() => { closeClearModal(); showNotification('清空失败', 'error'); });
+            } catch (error) { closeClearModal(); showNotification(error.message, 'error'); }
         }
         document.getElementById('clear-all').addEventListener('click', openClearModal);
-
+        setupJobs().catch(error => showNotification(error.message,'error'));
+        setupLibrary().catch(error => showNotification(error.message,'error'));
         // 初始化
         if (allImages.length > 0) {
             rebuildFileList();
@@ -2645,6 +2217,7 @@
             // URIError，异常会中断初始化（文件列表与导航都不执行）。解不开就按空 hash 处理。
             let hashName = '';
             try { hashName = decodeURIComponent(window.location.hash.slice(1)); } catch (e) { hashName = ''; }
+            hashName ||= localStorage.getItem(datasetKey('image'));
             const hashIndex = hashName ? allImages.indexOf(hashName) : -1;
             navigateTo(hashIndex >= 0 ? hashIndex : 0);
         }

@@ -1287,6 +1287,9 @@ def _save_result_to_session(sid, prompt_raw, user_request, result):
     """
     from tageditor.translate.prompt_workspace import read_session, write_session
     data = dict(read_session(sid) or {})
+    if data.get('result'):
+        data.setdefault('versions', []).append({key: data.get(key) for key in
+                                               ('prompt', 'request', 'result', 'updated_at')})
     data['prompt'] = prompt_raw
     data['request'] = user_request
     data['result'] = result

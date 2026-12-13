@@ -107,7 +107,7 @@ def _get_tag_db_conn():
         return None
 
 
-def _lookup_cn_from_db(tags):
+def _lookup_cn_from_db(tags, *, known=None):
     """从 SQLite 批量查标签的中文翻译（en→zh）。返回 {tag: cn_name_first}，key 为原始 tag（带空格）。
     cn_name 可能是逗号分隔的多词（"蓝发,蓝色头发"），取第一项作主翻译。
 
@@ -123,6 +123,8 @@ def _lookup_cn_from_db(tags):
     try:
         from tageditor.db.build_tag_db import lookup_tags, lookup_user_tags
         rows = lookup_tags(conn, tags)  # 返回 {normalized_name: info}
+        if known is not None:
+            known.update(rows)
         result = {}
         norm_of = {}   # 原始 tag -> 规范化 name
         miss = {}      # 主表无中文名的规范化 name（去重后批量查 user_tags）
@@ -139,6 +141,8 @@ def _lookup_cn_from_db(tags):
             # 单独 try：user_tags 表异常时只丢回落部分，不影响主表翻译
             try:
                 user_rows = lookup_user_tags(conn, list(miss))
+                if known is not None:
+                    known.update(user_rows)
             except Exception:
                 user_rows = {}
             for tag in tags:
@@ -194,8 +198,11 @@ def lookup_cache():
     if not tags:
         return jsonify({'translations': []})
 
+    known = set()
+    if not all(isinstance(tag, str) for tag in tags):
+        return jsonify(error='标签必须是字符串'), 400
     if src == 'en' and dst == 'zh':
-        hits = _lookup_cn_from_db(tags)
+        hits = _lookup_cn_from_db(tags, known=known)
         translations = [hits.get(t, '') for t in tags]
     elif src == 'zh' and dst == 'en':
         hits = _lookup_en_from_db(tags)
@@ -203,7 +210,7 @@ def lookup_cache():
     else:
         translations = [''] * len(tags)
 
-    return jsonify({'translations': translations})
+    return jsonify(translations=translations, known=sorted(known))
 
 
 

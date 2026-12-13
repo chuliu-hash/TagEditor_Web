@@ -1,8 +1,14 @@
 # -*- coding: utf-8 -*-
 import os
+from pathlib import Path
+from functools import wraps
+from tageditor.ops.history import change
+from tageditor.core.annotations import SUFFIX, update_annotation
+from tageditor.image.tagger import model_lock
 import numpy as np
 from io import BytesIO
-from flask import Blueprint, request, jsonify, Response, current_app, send_file, stream_with_context
+from tageditor.ops.library import workspace, selected
+from flask import Blueprint, request, jsonify, Response, send_file, stream_with_context
 from tageditor.core.config import (safe_filename, is_within_directory, get_realesrgan_config,
                                    get_birefnet_config, get_sam2_config)
 from tageditor.core.sse_utils import sse_event
@@ -16,6 +22,113 @@ image_editor_bp = Blueprint('image_editor', __name__)
 # Real-ESRGAN upsampler 缓存（首次加载后常驻内存，与 _wd14_model_cache 同理）。
 # 按 model_path + tile 作为 key 失效，避免热加载 .env 切换模型后仍用旧实例。
 _realesrgan_cache = {'upsampler': None, 'model_key': None}
+
+
+def _exclusive_model(fn):
+    @wraps(fn)
+    def run(*args, **kwargs):
+        with model_lock:
+            return fn(*args, **kwargs)
+    return run
+
+
+@image_editor_bp.route('/models', methods=['GET', 'POST'])
+@_exclusive_model
+def models():
+    import sys
+    from tageditor.image import tagger, sam2_utils, birefnet_utils
+    caches = {'WD14': tagger._wd14_model_cache, 'SAM2': sam2_utils._sam2_cache,
+              'ToonOut': birefnet_utils._birefnet_cache, 'Real-ESRGAN': _realesrgan_cache}
+    if request.method == 'POST':
+        data = request.get_json(silent=True)
+        name = data.get('name') if isinstance(data, dict) else None
+        if not isinstance(name, str) or name not in caches:
+            return jsonify(error='未知模型'), 400
+        if name == 'SAM2':
+            sam2_utils._image_key = None
+        if name == 'WD14':
+            del caches[name]
+            tagger.release_wd14()
+            caches[name] = tagger._wd14_model_cache
+        else:
+            for key in caches[name]:
+                caches[name][key] = None
+        import gc
+        gc.collect()
+        if 'torch' in sys.modules and sys.modules['torch'].cuda.is_available():
+            sys.modules['torch'].cuda.empty_cache()
+    result = {name: any(v is not None for v in cache.values()) for name, cache in caches.items()}
+    memory = None
+    if 'torch' in sys.modules and sys.modules['torch'].cuda.is_available():
+        memory = [round(v / 1048576) for v in sys.modules['torch'].cuda.mem_get_info()]
+    return jsonify(models=result, memory=memory)
+
+
+def _image_version(path):
+    stat = os.stat(path)
+    return f'{stat.st_ino:x}-{stat.st_mtime_ns:x}-{stat.st_size:x}'
+
+
+@image_editor_bp.get('/image_version/<name>')
+def image_version(name):
+    root = workspace()
+    selected(root, {'images': [name]})
+    return jsonify(version=_image_version(os.path.join(root, name)))
+
+
+def _save_edit(path, img, label, source=None, expected=None):
+    target = Path(path)
+    source = Path(source or path)
+    with change(target.parent, label, [source.name, target.name, target.stem + SUFFIX]):
+        if not source.is_file():
+            raise ValueError('图片已移动，请刷新')
+        if expected is not None and _image_version(source) != expected:
+            raise ValueError('图片已在其他页面修改，请重新加载')
+        if source != target and target.exists():
+            raise ValueError('已存在同名 PNG，请先更名')
+        if not _write_image_atomic(str(target), img):
+            raise OSError('图片编码失败')
+        if source != target:
+            source.unlink()
+        update_annotation(target.parent, target.stem, metadata={'reviewed': False, 'image_changed': True,
+                          'predictions': None, 'scores': {}})
+    return True
+
+
+@image_editor_bp.post('/batch_resize')
+def batch_resize():
+    import cv2
+    from tageditor.core.image_io import imread_any
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or 'images' not in data or data.get('mode') not in ('long', 'short', 'pixels'):
+        return jsonify(error='请选择图片和缩放方式'), 400
+    size = data.get('size')
+    if type(size) is not int or size <= 0:
+        return jsonify(error='目标大小必须是正整数'), 400
+    root = workspace()
+    updated, failures = 0, []
+    for name in selected(root, data):
+        path = os.path.join(root, name)
+        try:
+            if name.lower().endswith('.gif'):
+                raise ValueError('不支持 GIF')
+            expected = _image_version(path)
+            img = imread_any(path, cv2.IMREAD_UNCHANGED)
+            if img is None:
+                raise ValueError('图片解码失败')
+            h, w = img.shape[:2]
+            ratio = {'long': size / max(w, h), 'short': size / min(w, h),
+                     'pixels': (size / (w*h)) ** .5}[data['mode']]
+            dims = (max(1, round(w*ratio)), max(1, round(h*ratio)))
+            if dims[0]*dims[1] > 64000000 or max(dims) > 32768:
+                raise ValueError('目标图片过大')
+            if dims != (w,h):
+                result = cv2.resize(img, dims, interpolation=cv2.INTER_AREA if ratio < 1 else cv2.INTER_CUBIC)
+                _save_edit(path, result, '批量缩放', expected=expected)
+                updated += 1
+        except Exception as exc:
+            failures.append({'item': name, 'error': str(exc)})
+    return jsonify(updated=updated, failures=failures)
 
 
 def _write_image_atomic(path, img, compression=3):
@@ -92,7 +205,7 @@ def process_image():
         return jsonify({'success': False, 'error': '不支持编辑 GIF 图片'}), 400
 
     filename = safe_filename(filename)
-    upload_dir = os.path.abspath(current_app.config['UPLOAD_FOLDER'])
+    upload_dir = os.path.abspath(workspace())
     file_path = os.path.abspath(os.path.join(upload_dir, filename))
     if not is_within_directory(file_path, upload_dir):
         return jsonify({'success': False, 'error': '非法路径'}), 400
@@ -111,29 +224,16 @@ def process_image():
         return jsonify({'success': False, 'error': f'图片处理失败: {str(e)}'}), 500
 
     # 写入文件（始终保存为 PNG）
-    original_ext = os.path.splitext(filename)[1].lower()
+    selected(upload_dir, {'images': [filename]})
     new_filename = os.path.splitext(filename)[0] + '.png'
     save_path = os.path.join(upload_dir, new_filename)
 
-    # 已有同名 .png 时直接覆写，不要先删——删了再写失败就是「原图没了、新图也没成」。
-    # 仅当「源文件名 ≠ 目标文件名」（扩展名变化，如 .jpg → .png）时才在**写成功之后**删除旧文件。
-    is_same_path = os.path.abspath(os.path.join(upload_dir, filename)) == os.path.abspath(save_path)
-
     try:
-        ret = _write_image_atomic(save_path, img, compression=3)
-        if not ret:
-            return jsonify({'success': False, 'error': '图片写入失败（编码失败）'}), 500
-    except Exception as e:
-        return jsonify({'success': False, 'error': f'保存失败: {str(e)}'}), 500
+        _save_edit(save_path, img, '保存图片', file_path, request.form.get('version'))
+    except (ValueError, OSError) as exc:
+        return jsonify(success=False, error=str(exc)), 409
 
-    # 新图已安全落盘，此时删除扩展名不同的旧文件才是安全的
-    if not is_same_path and original_ext != '.png':
-        try:
-            os.unlink(os.path.join(upload_dir, filename))
-        except OSError:
-            pass
-
-    return jsonify({'success': True, 'filename': new_filename,
+    return jsonify({'success': True, 'filename': new_filename, 'version': _image_version(save_path),
                     'width': img.shape[1], 'height': img.shape[0]})
 
 
@@ -142,13 +242,14 @@ def batch_alpha_to_white():
     """透明转色底：?color=hex 自定义底色；?target=<文件名> 仅处理单张（返回 JSON），
     缺省或 ?target=all 处理全部含 alpha 图片（SSE 流式）"""
     import cv2
-    upload_dir = os.path.abspath(current_app.config['UPLOAD_FOLDER'])
-    bg_rgb = _parse_bg_color(request.args.get('color'))
+    upload_dir = os.path.abspath(workspace())
+    bg_rgb = _parse_bg_color(request.args.get('color'))[::-1]
     target = (request.args.get('target') or 'all').strip()
 
     # 单张处理：直接转色并返回 JSON
     if target and target != 'all':
         filename = safe_filename(target)
+        selected(upload_dir, {'images': [filename]})
         fpath = os.path.abspath(os.path.join(upload_dir, filename))
         if not is_within_directory(fpath, upload_dir) or not os.path.isfile(fpath):
             return jsonify({'success': False, 'error': '文件不存在或非法路径'}), 400
@@ -156,6 +257,7 @@ def batch_alpha_to_white():
             return jsonify({'success': False, 'error': '不支持 GIF 图片'}), 400
         try:
             from tageditor.core.image_io import imread_any
+            expected = _image_version(fpath)
             img = imread_any(fpath, cv2.IMREAD_UNCHANGED)
             if img is None:
                 return jsonify({'success': False, 'error': '无法读取图片'}), 400
@@ -163,7 +265,7 @@ def batch_alpha_to_white():
                 return jsonify({'success': True, 'message': 'no_alpha'})
             alpha = img[:, :, 3:4] / 255.0
             result = (img[:, :, :3] * alpha + bg_rgb * (1.0 - alpha)).astype(np.uint8)
-            if not _write_image_atomic(fpath, result):
+            if not _save_edit(fpath, result, '透明转色底', expected=expected):
                 return jsonify({'success': False, 'error': '图片写入失败'}), 500
             return jsonify({'success': True, 'converted': 1, 'item': filename})
         except Exception as e:
@@ -179,7 +281,8 @@ def batch_alpha_to_white():
     # 不能当 False 跳过，否则真有透明通道的图会被静默漏掉（「完成，转换 0 张」）。
     from tageditor.core.config import get_image_files
     from tageditor.core.image_io import has_alpha, imread_any
-    images = get_image_files(upload_dir)
+    data = request.get_json(silent=True) if request.is_json else {}
+    images = selected(upload_dir, data)
     alpha_images = []
     for fname in images:
         ext = os.path.splitext(fname)[1].lstrip('.').lower()
@@ -207,6 +310,7 @@ def batch_alpha_to_white():
             yield sse_event('progress', {'current': 0, 'total': total, 'item': '准备开始转换 ' + str(total) + ' 张图片...'})
             for i, (fname, fpath) in enumerate(alpha_images):
                 try:
+                    expected = _image_version(fpath)
                     img = imread_any(fpath, cv2.IMREAD_UNCHANGED)
                     if img is None:
                         errors += 1
@@ -217,7 +321,7 @@ def batch_alpha_to_white():
                     result = img[:, :, :3] * alpha + bg_rgb * (1.0 - alpha)
                     result = result.astype(np.uint8)
 
-                    if not _write_image_atomic(fpath, result):
+                    if not _save_edit(fpath, result, '透明转色底', expected=expected):
                         raise RuntimeError('图片写入失败 (编码失败)')
                     converted += 1
                     yield sse_event('progress', {
@@ -282,6 +386,7 @@ def _load_realesrgan_upsampler(cfg):
 
 
 @image_editor_bp.route('/upscale_realesrgan', methods=['POST'])
+@_exclusive_model
 def upscale_realesrgan():
     """Real-ESRGAN 超清放大（单张）。
 
@@ -310,7 +415,7 @@ def upscale_realesrgan():
     if ext == 'gif':
         return jsonify({'success': False, 'error': '不支持 GIF 图片'}), 400
 
-    upload_dir = os.path.abspath(current_app.config['UPLOAD_FOLDER'])
+    upload_dir = os.path.abspath(workspace())
     fpath = os.path.abspath(os.path.join(upload_dir, filename))
     if not is_within_directory(fpath, upload_dir) or not os.path.isfile(fpath):
         return jsonify({'success': False, 'error': '文件不存在或非法路径'}), 400
@@ -375,7 +480,7 @@ def _resolve_upload_image(target):
     filename = safe_filename(target)
     if os.path.splitext(filename)[1].lstrip('.').lower() == 'gif':
         return None, None, None
-    upload_dir = os.path.abspath(current_app.config['UPLOAD_FOLDER'])
+    upload_dir = os.path.abspath(workspace())
     fpath = os.path.abspath(os.path.join(upload_dir, filename))
     if not is_within_directory(fpath, upload_dir) or not os.path.isfile(fpath):
         return None, None, None
@@ -408,6 +513,7 @@ def _sam2_image_key(fpath):
 
 
 @image_editor_bp.route('/sam2_load', methods=['POST'])
+@_exclusive_model
 def sam2_load():
     """进入描点模式：加载 SAM2 + 把当前图片的 embedding 算好（缓存）。
 
@@ -443,6 +549,7 @@ def sam2_load():
 
 
 @image_editor_bp.route('/sam2_predict', methods=['POST'])
+@_exclusive_model
 def sam2_predict():
     """按锚点预测 mask，返回 PNG 灰度图（255 = 前景）供前端叠加预览。
 
@@ -496,6 +603,7 @@ def sam2_predict():
 
 
 @image_editor_bp.route('/remove_background', methods=['POST'])
+@_exclusive_model
 def remove_background():
     """BiRefNet（ToonOut）背景移除（单张）。
 

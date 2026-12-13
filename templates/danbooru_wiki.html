@@ -9,6 +9,8 @@
     <!-- 四页共享的前端工具函数（escapeHtml/通知/确认框/Esc 关弹窗/DText 缩略图）。
          必须先于内联脚本：行内 onclick 与初始化代码引用这里的函数。 -->
     <script src="/static/js/tageditor-common.js"></script>
+    <script src="/static/js/dataset.js"></script>
+    <script src="/static/js/wiki-library.js"></script>
     <script>
         tailwind.config = {
             theme: {
@@ -92,6 +94,8 @@
                     <i class="fa fa-history"></i><span class="hidden sm:inline ml-1">浏览记录</span>
                 </button>
                 <div class="w-px h-5 bg-gray-200 mx-0.5"></div>
+                <button class="text-xs text-blue-700" onclick="openFavorites()">收藏分组</button>
+                <button class="text-xs text-blue-700" onclick="missingTranslations()">补齐翻译</button>
                 <a href="/tag_editor" class="flex items-center justify-center bg-white hover:bg-gray-50 text-gray-600 font-medium py-1.5 px-3 rounded-lg transition-all text-xs border border-gray-300">
                     <i class="fa fa-tags mr-1.5"></i> 标签编辑
                 </a>
@@ -137,6 +141,8 @@
                     <div class="w-64 shrink-0 border-r border-gray-300 overflow-y-auto p-4 bg-white flex flex-col gap-2.5">
                         <div>
                             <h2 id="d-name" class="text-lg font-bold text-dark break-all"></h2>
+                            <button class="text-xs text-blue-700" onclick="favoriteTag()">☆ 收藏</button>
+                            <button class="text-xs text-blue-700" onclick="datasetMatches(_detailState.tag)">数据集图片与共现</button>
                             <a id="d-danbooru-link" href="#" target="_blank" class="text-xs text-primary hover:text-primary/80 inline-flex items-center gap-0.5 hidden" title="在 Danbooru 官方查看该标签的完整 wiki">
                                 <i class="fa fa-external-link"></i> Danbooru
                             </a>

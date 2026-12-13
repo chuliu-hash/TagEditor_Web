@@ -1,6 +1,11 @@
 # -*- coding: utf-8 -*-
 import os
-from flask import Flask, render_template
+from tageditor.ops.library import library, workspace
+from flask import Flask, render_template, jsonify
+from tageditor.ops.jobs import jobs
+from tageditor.image.predictions import predictions
+from tageditor.ops.history import history
+from tageditor.ops.quality import quality
 from tageditor.core.config import load_env, get_image_files
 from tageditor.translate.translation import translation_bp
 from tageditor.image.tagger import tagger_bp
@@ -37,6 +42,19 @@ if not os.path.exists(UPLOAD_FOLDER):
 
 load_env()
 
+app.register_blueprint(library)
+app.register_blueprint(history)
+app.register_blueprint(jobs)
+app.register_blueprint(predictions)
+app.register_blueprint(quality)
+
+
+@app.errorhandler(400)
+@app.errorhandler(409)
+def invalid_operation(error):
+    return jsonify(error=error.description), error.code
+
+
 app.register_blueprint(translation_bp)
 app.register_blueprint(tagger_bp)
 app.register_blueprint(file_ops_bp)
@@ -55,14 +73,14 @@ def index():
 @app.route('/tag_editor')
 def tag_editor():
     """标签编辑主页"""
-    images = get_image_files(app.config['UPLOAD_FOLDER'])
+    images = get_image_files(workspace())
     return render_template('tag_editor.html', images=images, image_count=len(images))
 
 
 @app.route('/img_editor')
 def editor():
     """图片编辑器页面"""
-    images = get_image_files(app.config['UPLOAD_FOLDER'])
+    images = get_image_files(workspace())
     return render_template('image_editor.html', images=images, image_count=len(images))
 
 

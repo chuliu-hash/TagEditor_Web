@@ -597,3 +597,18 @@ def images_file(sid, filename):
     if d is None:
         return jsonify({'error': '会话不存在'}), 404
     return send_from_directory(d, filename)
+
+
+@prompt_workspace_bp.post('/prompt_sessions/<sid>/restore')
+def restore_version(sid):
+    data = read_session(sid)
+    body = request.get_json(silent=True)
+    index = body.get('index') if isinstance(body, dict) else None
+    if not data or type(index) is not int or not 0 <= index < len(data.get('versions', [])):
+        return jsonify(error='该版本不存在'), 404
+    previous = data['versions'][index]
+    data['versions'].append({key: data.get(key) for key in ('prompt','request','result','updated_at')})
+    data.update(previous)
+    if not write_session(sid, data):
+        return jsonify(error='版本恢复失败'), 500
+    return jsonify(success=True)

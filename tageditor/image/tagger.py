@@ -1,9 +1,19 @@
 # -*- coding: utf-8 -*-
 import os
 import time
+from threading import RLock
+from concurrent.futures import ThreadPoolExecutor
+from tageditor.image.predictions import vocabulary, save_scores, thresholds
+from tageditor.ops.history import annotation_change
+
+model_lock = RLock()
+# ONNX Runtime 的 CUDA 会话始终在同一线程上创建、运行和销毁。
+_wd_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='wd14')
 import numpy as np
-from flask import Blueprint, jsonify, current_app, Response
-from tageditor.core.config import get_vision_config, get_wd14_config, get_image_files, get_prompt, write_text_atomic
+from tageditor.ops.library import workspace, selected
+from flask import request, Blueprint, jsonify, current_app, Response
+from tageditor.core.config import get_vision_config, get_wd14_config, get_image_files, get_prompt
+from tageditor.core.annotations import read_annotation, update_annotation, revision
 from tageditor.core.llm_metrics import log_llm_usage
 from tageditor.core.sse_utils import sse_event
 import logging
@@ -54,12 +64,45 @@ def wd14_preprocess_image(image_path):
 
 
 def wd14_load_model(model_path):
+    with model_lock:
+        return _wd_worker.submit(_load_wd14, model_path).result()
+
+
+def release_wd14():
+    def release():
+        global _wd14_model_cache
+        _wd14_model_cache = {'session': None, 'label_df': None, 'model_name': None}
+    with model_lock:
+        _wd_worker.submit(release).result()
+
+
+def _run_batch(session, input_name, batch):
+    try:
+        with model_lock:
+            return _wd_worker.submit(session.run, None, {input_name: batch}).result()[0]
+    except Exception as exc:
+        if len(batch) == 1 or not any(x in str(exc).lower() for x in ('memory', 'alloc', 'oom', 'cuda')):
+            raise
+        mid = len(batch) // 2
+        return np.concatenate([_run_batch(session, input_name, part) for part in (batch[:mid], batch[mid:])])
+
+
+def _load_wd14(model_path):
     """加载本地 WD14 ONNX 模型和标签文件，结果缓存到全局变量"""
     global _wd14_model_cache
     if _wd14_model_cache['session'] is not None and _wd14_model_cache['model_name'] == model_path:
         return _wd14_model_cache
 
     import onnxruntime
+    if os.name == 'nt' and hasattr(onnxruntime, 'preload_dlls'):
+        # 直接加载 PyTorch 附带的 CUDA 动态库，避免在推理线程初始化整个 torch。
+        from importlib.util import find_spec
+        spec = find_spec('torch')
+        if spec and spec.origin:
+            try:
+                onnxruntime.preload_dlls(directory=os.path.join(os.path.dirname(spec.origin), 'lib'))
+            except (OSError, RuntimeError) as exc:
+                log.warning('无法预加载 CUDA 库：%s', exc)
     import pandas as pd
 
     onnx_path = os.path.join(model_path, 'model.onnx')
@@ -79,7 +122,7 @@ def wd14_load_model(model_path):
 
 
 def wd14_filter_tags(label_df, probabilities, general_threshold, character_threshold):
-    """按阈值过滤标签，返回逗号分隔的标签字符串。"""
+    """按阈值过滤标签，返回标签列表。"""
     tags = []
     for i, row in label_df.iterrows():
         category = row['category']
@@ -90,31 +133,51 @@ def wd14_filter_tags(label_df, probabilities, general_threshold, character_thres
         if prob >= threshold:
             tag_name = row['name'].replace('_', ' ')
             tags.append(tag_name)
-    return ', '.join(tags)
+    return tags
+
+
+def _pending_images(upload_dir, field, options=None):
+    options = options or {}
+    images = selected(upload_dir, options)
+    pending, failures = {}, []
+    for filename in images:
+        try:
+            record = read_annotation(upload_dir, os.path.splitext(filename)[0])
+            manual = record.get('metadata', {}).get('tag_source' if field == 'tags' else 'description_source') == 'manual'
+            if manual and options.get('protect', True):
+                continue
+            if not record[field] or options.get('strategy') in ('overwrite', 'merge'):
+                pending[filename] = revision(record)
+        except (OSError, ValueError) as exc:
+            failures.append({'item': filename, 'error': str(exc)})
+    return images, pending, failures
 
 
 def _collect_untagged(upload_dir):
-    """收集无标签的图片列表"""
-    all_images = get_image_files(upload_dir)
-    to_tag = []
-    for filename in all_images:
-        base_name = os.path.splitext(filename)[0]
-        txt_path = os.path.join(upload_dir, f"{base_name}.txt")
-        if not os.path.exists(txt_path) or os.path.getsize(txt_path) == 0:
-            to_tag.append(filename)
-    return all_images, to_tag
+    images, pending, _ = _pending_images(upload_dir, 'tags')
+    return images, list(pending)
 
 
 @tagger_bp.route('/auto_tag_wd14', methods=['POST'])
 def auto_tag_wd14():
     """批量自动打标（WD14 本地模型，SSE 流式）：对无标签的图片使用 WD14 tagger 生成标签"""
     cfg = get_wd14_config()
-    upload_dir = current_app.config['UPLOAD_FOLDER']
+    upload_dir = workspace()
 
-    all_images, to_tag = _collect_untagged(upload_dir)
-    skipped = len(all_images) - len(to_tag)
+    options = request.get_json(silent=True)
+    if not isinstance(options, dict):
+        return jsonify(error='打标参数无效'), 400
+    try:
+        thresholds(options)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    all_images, versions, failures = _pending_images(upload_dir, 'tags', options)
+    to_tag = list(versions)
+    skipped = len(all_images) - len(to_tag) - len(failures)
 
     if not to_tag:
+        if failures:
+            return jsonify(error='标注读取失败：' + '、'.join(item['item'] for item in failures), failures=failures), 422
         return jsonify({'tagged': 0, 'skipped': skipped, 'errors': [], 'message': '所有图片已有标签'})
 
     total = len(to_tag)
@@ -122,7 +185,9 @@ def auto_tag_wd14():
 
     def generate():
         tagged = 0
-        error_count = 0
+        error_count = len(failures)
+        for failure in failures:
+            yield sse_event('error', failure)
         done = 0  # 已处理张数（含失败），用于进度推送
 
         try:
@@ -137,6 +202,10 @@ def auto_tag_wd14():
             session = model_cache['session']
             label_df = model_cache['label_df']
             input_name = session.get_inputs()[0].name
+            if 'vocabulary' not in model_cache:
+                model_cache['vocabulary'] = [(str(row['name']).replace('_', ' '), int(row['category']))
+                                             for _, row in label_df.iterrows()]
+            vocab = vocabulary(upload_dir, model_cache['vocabulary'])
 
             for batch_start in range(0, total, WD14_BATCH_SIZE):
                 batch_files = to_tag[batch_start:batch_start + WD14_BATCH_SIZE]
@@ -165,7 +234,7 @@ def auto_tag_wd14():
                 # 批量推理：(N,448,448,3) -> (N, num_tags)
                 try:
                     batch_input = np.concatenate(imgs, axis=0)
-                    probs_batch = session.run(None, {input_name: batch_input})[0]
+                    probs_batch = _run_batch(session, input_name, batch_input)
                     log.info(f"[WD14] 批次 {batch_idx}: 推理完成 ({len(ok_files)} 张)")
                 except Exception as e:
                     # 整批推理失败，逐张报错
@@ -182,16 +251,8 @@ def auto_tag_wd14():
                     done += 1
                     yield sse_event('progress', {'current': done, 'total': total, 'item': filename})
                     try:
-                        tags = wd14_filter_tags(
-                            label_df, probs_batch[k],
-                            cfg['general_threshold'], cfg['character_threshold']
-                        )
-                        if tags:
-                            txt_path = os.path.join(upload_dir, f"{os.path.splitext(filename)[0]}.txt")
-                            # 原子写：批处理中途被中断/磁盘满时，不会把某张图的标签文件
-                            # 截断成半截（原先的 open('w') 会先清空再写）
-                            write_text_atomic(txt_path, tags)
-                            tag_count = len([t for t in tags.split(',') if t.strip()])
+                        tag_count = save_scores(upload_dir, filename, versions[filename], vocab, probs_batch[k], options)
+                        if tag_count:
                             log.info(f"[WD14] ✓ {filename} → {tag_count} 个标签")
                             tagged += 1
                         else:
@@ -215,11 +276,11 @@ def auto_tag_wd14():
 
 @tagger_bp.route('/auto_caption_vlm', methods=['POST'])
 def auto_caption_vlm():
-    """批量生成自然语言描述（SSE 流式）：先读取已有 txt 标签作为参考，
+    """批量生成自然语言描述（SSE 流式）：先读取已有 标签作为参考，
     送入 VLM 将结构化标签"翻译"为连贯的自然语言描述。
 
     核心思路：让 VLM 扮演"翻译官"而非"创作者"——把已有的结构化标签翻译成自然语言。
-    无 txt 标签的图片仅靠 VLM 看图直接描述。
+    无 标签的图片仅靠 VLM 看图直接描述。
     """
     vcfg = get_vision_config()
     if not vcfg['api_url'] or not vcfg['model']:
@@ -230,20 +291,17 @@ def auto_caption_vlm():
     if not caption_prompt:
         return jsonify({'error': '未配置 VLM 描述提示词，请创建 prompts/vlm_caption.txt'}), 400
 
-    upload_dir = current_app.config['UPLOAD_FOLDER']
-    all_images = get_image_files(upload_dir)
-
-    # 过滤：只处理没有 .nl.txt 的图片（已有描述的跳过）
-    to_process = []
-    for filename in all_images:
-        base = os.path.splitext(filename)[0]
-        nl_path = os.path.join(upload_dir, f"{base}.nl.txt")
-        if not os.path.exists(nl_path):
-            to_process.append(filename)
-
-    skipped = len(all_images) - len(to_process)
+    upload_dir = workspace()
+    options = request.get_json(silent=True)
+    if not isinstance(options, dict):
+        return jsonify(error='打标参数无效'), 400
+    all_images, versions, failures = _pending_images(upload_dir, 'description', options)
+    to_process = list(versions)
+    skipped = len(all_images) - len(to_process) - len(failures)
 
     if not to_process:
+        if failures:
+            return jsonify(error='标注读取失败：' + '、'.join(item['item'] for item in failures), failures=failures), 422
         return jsonify({'tagged': 0, 'skipped': skipped, 'empty': 0, 'errors': [],
                         'message': '所有图片已有自然语言描述'})
 
@@ -255,15 +313,9 @@ def auto_caption_vlm():
 
     def generate():
         tagged = 0
-        # 刻意**不**在这里重置 skipped：上面按「已有 .nl.txt」算出的预跳过数才是
-        # 「跳过」的语义（与开头的提示语一致）。旧实现在此处 skipped = 0 把外层变量
-        # 遮蔽掉，于是「跳过」在 complete 事件里变成了「模型返回空描述的张数」——
-        # 用户看到「跳过 3 张」，实际一张都没有 .nl.txt 需要跳过，无法据此判断问题。
-        #
-        # 但**两者也不能相加**（那是另一半同样的错）：empty 是「模型一个字都没出」，
-        # 意味着这张图永远不会有 .nl.txt、需要人工补，而「已有描述」是完全正常的。
-        # 故 empty 单独计数 + 单独发 error 事件，让它在界面上可见。
-        error_count = 0
+        error_count = len(failures)
+        for failure in failures:
+            yield sse_event('error', failure)
         empty_count = 0
         try:
             yield sse_event('progress', {'current': 0, 'total': total,
@@ -274,15 +326,8 @@ def auto_caption_vlm():
                 file_path = os.path.join(upload_dir, filename)
 
                 try:
-                    # Step 1: 读取已有 txt 标签作为参考（有则用，无则跳过）
-                    ref_tags = ''
                     base = os.path.splitext(filename)[0]
-                    txt_path = os.path.join(upload_dir, f"{base}.txt")
-                    if os.path.exists(txt_path) and os.path.getsize(txt_path) > 0:
-                        with open(txt_path, 'r', encoding='utf-8') as f:
-                            content = f.read().strip()
-                        if content:
-                            ref_tags = content
+                    ref_tags = ', '.join(read_annotation(upload_dir, base)['tags'])
 
                     # Step 2: VLM 生成自然语言描述
                     # 统一走 encode_for_vlm：超 4MB / 超 1536px 就缩到 1536 并转 JPEG q90。
@@ -347,19 +392,19 @@ def auto_caption_vlm():
                                   f"调大 LLM_VISION_MAX_TOKENS 或关闭思考）")
                         else:
                             log.warning(f"[VLM] △ {filename}: 描述为空, finish={finish}")
-                        # 空描述**不是**「跳过」：这张图永远不会有 .nl.txt，需要人工补。
-                        # 单独计数并发 error 事件，否则用户只看到「跳过 M 张」，
-                        # 无从分辨「本来就有描述」和「模型一个字没出」。
                         empty_count += 1
                         yield sse_event('error', {
                             'item': filename,
-                            'error': f'模型未生成描述（finish={finish}），该图仍没有 .nl.txt，需重试或人工补写'
+                            'error': f'模型未生成描述（finish={finish}），该图仍没有描述，需重试或人工补写'
                         })
                         continue
 
-                    # 保存到新的 .nl.txt，不覆盖原标签
-                    out_path = os.path.join(upload_dir, f"{base}.nl.txt")
-                    write_text_atomic(out_path, description)
+                    with annotation_change(upload_dir, 'VLM 生成描述', [base]):
+                        if not os.path.isfile(file_path):
+                            raise ValueError('图片已移动')
+                        update_annotation(upload_dir, base, description=description,
+                                          metadata={'description_source': 'vlm', 'reviewed': False},
+                                          expected=versions[filename])
                     log.info(f"[VLM] ✓ {filename} → {len(description)} 字符")
                     tagged += 1
 
@@ -370,7 +415,6 @@ def auto_caption_vlm():
 
             log.info(f"[VLM] 完成: {tagged} 张成功, {skipped} 张已有描述跳过, "
                      f"{empty_count} 张模型未产出, {error_count} 张失败")
-            # 保留 skipped（= 已有 .nl.txt 的张数，向后兼容前端与外部脚本），
             # 新增 empty 明确区分「模型什么都没出」。
             yield sse_event('complete', {'tagged': tagged, 'skipped': skipped,
                                          'empty': empty_count, 'errors': error_count})
